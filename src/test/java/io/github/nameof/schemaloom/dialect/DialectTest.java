@@ -407,6 +407,37 @@ public class DialectTest {
         assertEquals("TINYINT", registry.get(DatabaseType.GBASE).mapping(LogicalType.BOOLEAN).getDdlType(flag));
     }
 
+    /** C10：Oracle BOOLEAN 语义无损不降级，但 null 绑定必须覆盖为 INTEGER（ojdbc 19c 拒绝类型码 16）。 */
+    @Test
+    public void overridesOracleBooleanNullBindTypeCode() {
+        DialectRegistry registry = new DialectRegistry();
+        DatabaseTypeMapping oracleBoolean = registry.get(DatabaseType.ORACLE).mapping(LogicalType.BOOLEAN);
+        assertEquals("null 绑定应按 INTEGER", Integer.valueOf(Types.INTEGER), oracleBoolean.nullBindSqlType());
+        assertNull("BOOLEAN→NUMBER(1) 语义无损，不应声明降级", oracleBoolean.degradesTo());
+        // 其余方言的 BOOLEAN 无需覆盖，跟随逻辑类型自身的类型码
+        for (DatabaseType type : new DatabaseType[]{DatabaseType.POSTGRESQL, DatabaseType.DB2,
+                DatabaseType.SQL_SERVER, DatabaseType.MYSQL, DatabaseType.MARIADB, DatabaseType.GBASE,
+                DatabaseType.KINGBASE, DatabaseType.DM})
+            assertNull(type + " BOOLEAN 不应有 null 绑定覆盖", registry.get(type).mapping(LogicalType.BOOLEAN).nullBindSqlType());
+    }
+
+    /** nullBindAs 只覆盖 null 绑定类型码，不影响 DDL 与降级声明。 */
+    @Test
+    public void nullBindAsKeepsDdlAndDegradation() {
+        FieldSchema flag = new FieldSchema("flag", LogicalType.BOOLEAN, true, null, null, null);
+        DatabaseTypeMapping plain = DatabaseTypeMapping.supported("NUMBER(1)");
+        assertNull(plain.nullBindSqlType());
+        DatabaseTypeMapping overridden = plain.nullBindAs(Types.INTEGER);
+        assertEquals(Integer.valueOf(Types.INTEGER), overridden.nullBindSqlType());
+        assertEquals("NUMBER(1)", overridden.getDdlType(flag));
+        assertNull(overridden.degradesTo());
+        assertNull("原实例不受影响", plain.nullBindSqlType());
+
+        DatabaseTypeMapping degraded = DatabaseTypeMapping.degraded("TIME", LogicalType.TIME).nullBindAs(Types.TIME);
+        assertEquals(LogicalType.TIME, degraded.degradesTo());
+        assertEquals(Integer.valueOf(Types.TIME), degraded.nullBindSqlType());
+    }
+
     @Test
     public void attachesSqlServerCommentsToTargetSchemaAndTable() {
         ColumnInfo column = new ColumnInfo("name", "VARCHAR", "owner's name", LogicalType.STRING,

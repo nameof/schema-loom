@@ -511,6 +511,8 @@ CSV 文本 / XLSX 单元格 / JDBC 类型化参数
 
 新增类型必须先在 `LogicalTypeCatalog` 创建完整 `LogicalTypeDefinition`，明确标准 Java 类型、文本/XLSX/JDBC 的读写规则和 JDBC `NULL` 类型。随后在每个 `DatabaseDialect` 显式声明支持或 `unsupported()`。Catalog 和方言都有完整性检查：遗漏注册会立即失败，不能依赖 `default` 分支静默降级。
 
+`DatabaseTypeMapping` 的声明分三档：`supported(ddlType)`（DDL 换类型名、绑定跟随逻辑类型）；`degraded(ddlType, to)`（语义有损，DDL 与绑定一起降级并输出告警）；在 `supported` 上追加 `nullBindAs(sqlType)`（语义无损、仅覆盖 null 绑定的 JDBC 类型码，用于目标老驱动不认识逻辑类型原生类型码的场景，如 Oracle `NUMBER(1)` 上的 BOOLEAN——ojdbc 19c 拒绝 `setNull(Types.BOOLEAN)`，实测见问题台账 C10）。
+
 ### 新增 Source 或 Target
 
 新 Source 负责读取外部原始值，并按字段调用 `LogicalTypeCatalog.get(field.getLogicalType())` 解码后再创建 `DataRecord`。新 Target 只读取 `DataRecord` 的标准值，按字段调用 Catalog 编码，并在 `prepare` 阶段声明或检查不支持的逻辑类型。Source/Target 不应各自维护 `LogicalType` 的 `switch` 或重复实现类型转换。

@@ -5,7 +5,8 @@
 **更新规则**：每解决一条，把该条从「待办」移到文末「已解决归档」并标注解决日期；部分解决的留在
 「部分解决」区并写明残余问题。待办区里剩下的，一律是还没动的。
 
-**最后更新**：2026-11-30——**C10 验证并解决**：ojdbc8 19.33 实机复现「对 `NUMBER(1)` 列 `setNull(Types.BOOLEAN=16)` 当场报 ORA-17004（无效的列类型）」，而 `setBoolean` 与 `setNull(INTEGER)` 均通过——风险仅在 null 绑定路径。按「null 绑定类型码覆盖」修复：`DatabaseTypeMapping` 新增 `nullBindAs(int)`（DDL 用 A、null 绑定按 B、语义不降级的第三档位），Oracle BOOLEAN 声明 null 绑定按 INTEGER，`nullSqlType()` 优先读覆盖值。老驱动走框架完整写入路径（true/null/false 三行）回归通过，详见第四、五节；
+**最后更新**：2026-12-01——**C11 重新定义**：按用户决定，修法从「补收敛日志」改为「扩展为全类型收敛、保证数据能写入 ETL」——`coerce` 当前仅覆盖数字家族与 `LocalDateTime→LocalDate`，其余类型错配会在 `DataRecord#validateValue` 抛异常导致整批失败，不能等校验阶段才失败；问题列、依据列与 R6 核验记录同步更新，仍为推断级、未实机复现；
+此前 2026-11-30——**C10 验证并解决**：ojdbc8 19.33 实机复现「对 `NUMBER(1)` 列 `setNull(Types.BOOLEAN=16)` 当场报 ORA-17004（无效的列类型）」，而 `setBoolean` 与 `setNull(INTEGER)` 均通过——风险仅在 null 绑定路径。按「null 绑定类型码覆盖」修复：`DatabaseTypeMapping` 新增 `nullBindAs(int)`（DDL 用 A、null 绑定按 B、语义不降级的第三档位），Oracle BOOLEAN 声明 null 绑定按 INTEGER，`nullSqlType()` 优先读覆盖值。老驱动走框架完整写入路径（true/null/false 三行）回归通过，详见第四、五节；
 此前 2026-11-29（两项）——①**B14 验证解决**：KingbaseES 容器实测 `includeTables` 下推在旁路与插件两条路径下均精确命中，四种表名模式全部正确，排除「Oracle 类误解析」疑虑，定性为**已验证非缺陷**；黑名单/白名单策略不统一仍留 E8，实测证据已沉淀到 `doc/DESIGN_REFACTOR.md` 1.5 节。②**B16 解决**（B14 实测中顺带发现）：KingbaseES 产品名含子串 `gbase`，被统计查询族路由误判为 GBase、走 MySQL 系查询必挂，分族顺序调整后 `KingbaseIntegrationTest` 首次真正全绿，详见第四、五节；
 此前 2026-11-28（B12 解决：SQL Server 加入 `SC_WITHOUT_DATABASE_PLUGIN` 旁路，元数据枚举回归「跟随连接库」语义；根因实测推翻「疑似用登录默认库」的原猜测——插件枚举全部非系统库、无视连接库，master 永不可见，详见第四、五节）；
 此前 2026-11-28（B15 解决：三库实机复现后按「方言层不再改写大小写、大写化收敛到输入层 `normalizeIdentifier`」修复，Oracle 补入输入层大写化名单，详见第四节归档与第五节 2026-11-28 追加）；
@@ -21,7 +22,7 @@
 |---|---|---|---|---|---|
 | A 数据丢失 / 状态误报 | 0 | 0 | 4 | 0 | 4 |
 | B 各数据库特有分支 | 0 | 1 | 12 | 3 | 16（B15 / B12 已于 2026-11-28 解决归档；B14 于 2026-11-29 实机验证为非缺陷；B16 于 2026-11-29 实测复现并修复归档，**待办清空**） |
-| C 类型系统与编解码 | 1 | 0 | 9 | 1 | 11（C10 于 2026-11-30 实机验证并修复归档；待办仅剩 C11 coerce 静默收敛） |
+| C 类型系统与编解码 | 1 | 0 | 9 | 1 | 11（C10 于 2026-11-30 实机验证并修复归档；待办仅剩 C11 coerce 收敛覆盖不全） |
 | D 性能与资源 | 3 | 1 | 2 | 1 | 7（D1 部分解决；D6 核验为非缺陷归档；D9 并入 E8 / E13、D2 因项目边界决策移除，待办仅剩 D3 / D5 / D8） |
 | E 设计与耦合 | 8 | 0 | 4 | 0 | 12（新增 E8~E14；E7 移除；E5 解决归档：`close(commit)` 无条件服从 + 无参 `close()` 保守默认） |
 | F 元数据与文档不一致 | 2 | 0 | 2 | 0 | 4 |
@@ -71,7 +72,7 @@ C1~C9 已处理完（C5 实机验证为非缺陷），C10 于 2026-11-30 实机�
 
 | 编号 | 位置 | 问题与后果 | 建议修法 | 依据 |
 |---|---|---|---|---|
-| C11 | `LogicalTypeCatalog#coerce`(51-65) | 收敛全程无日志。`LocalDateTime→LocalDate` 截断时分秒已是 C9 登记的遗留取舍；数值侧 `BigDecimal→Float/Double` 在 Oracle `FLOAT`（两套元数据判定不同）这类场景也会静默改精度 —— 数值收敛本身不算缺陷（FLOAT64 列就是双精度），但**无法从日志判断到底有没有发生过收敛**，与 B8「降级必 warn」、`JdbcTableTarget#validateCapabilities` 的可观测原则不一致 | 在 `coerce` 真正改变对象类型时打 debug（同一字段首次 warn 即可），不改变收敛行为 | 推断 |
+| C11 | `LogicalTypeCatalog#coerce`(51-65) | 收敛能力覆盖不全 + 收敛全程无日志。①**覆盖不全**：数字家族 6 种可由 `Number` 互转，时间家族仅 `LocalDateTime→LocalDate`（C9 遗留），`TIME`/`TIMESTAMP`/`OFFSET_TIME`/`OFFSET_TIMESTAMP` 及 `BOOLEAN`/`STRING`/`BINARY` 的错配一律原样返回 —— `JdbcTableSource#align`(201-208) 把查询结果按表元数据 Schema 对齐时，两套元数据对同一列判定不同（典型：Oracle `DATE` 结果集报 TIMESTAMP 读成 `LocalDateTime`、表元数据报 DATE 要 `LocalDate`），除 DATE 外的错配会在 `DataRecord` 构造器的 `validateValue`(`DataRecord.java:15`) 抛 `IllegalArgumentException`，**ETL 整批失败、数据写不进目标库**。②**无日志**：`LocalDateTime→LocalDate` 截断时分秒、`BigDecimal→Float/Double` 静默改精度均无痕迹，与 B8「降级必 warn」可观测原则不一致 | **扩展为全类型收敛**：按 `LogicalTypeDefinition.javaType` 建立完整转换矩阵，覆盖时间家族互转（含带时区→无时区丢弃偏移）、`BOOLEAN`↔数字/字符串、`STRING`↔标量（复用 `parseText`/`formatText`）、`BINARY`↔字符串（复用 TextCodec）；有损转换照 B8 告警但**仍返回可写入的值**，不靠置 null 或抛异常规避；目标是 align 后的 `DataRecord` 不再因类型错配抛异常，数据真正写入 ETL 目标 | 推断（代码逻辑核对，未实机复现） |
 
 ### D 组：性能与资源
 
@@ -547,7 +548,7 @@ C=`SELECT * FROM (<sql>) SL_D1_WRAP WHERE 1=0`、D=`setMaxRows(1)` + 执行原 S
 | R3 下推黑白名单相反 | **B14**（新） | **部分成立**：策略相反、Kingbase 被放行为实证；Kingbase 上的实际后果未验证 → 标存疑。**2026-11-29 更新**：KingbaseES 实机验证 `includeTables` 下推正常，非缺陷归档；策略不统一本身仍由 E8 收敛 |
 | R4 DB2/达梦视图大写 | **B15**（新） | **成立**（推断级）；顺带核实 **Oracle 同病**（`OracleDialect:42-43`），清单只提了两个方言 |
 | R5 Oracle BOOLEAN 绑定类型码 | **C10**（新） | **部分成立**：结构缺口（`DatabaseTypeMapping` 无法表达 DDL 与绑定分离）确实存在；但「23ai 前不保证」与 C6 实测（Oracle 接受 16）不冲突也不互证，标存疑。**2026-11-30 更新**：ojdbc8 19.33 实机复现 `setNull(16)` 报 ORA-17004（`setBoolean` 正常），验证成立并按 `nullBindAs(INTEGER)` 修复归档 |
-| R6 `coerce` 静默有损 | **C11**（新）+ C9 遗留 | **部分成立（其中 DATE 部分与 C9 重复）**：`DATE` 截断已在 C9「遗留取舍」登记；`BigDecimal→Double` **不算缺陷**（FLOAT64 列本身就是双精度），真正成立的是「收敛过程无日志」 |
+| R6 `coerce` 静默有损 | **C11**（新）+ C9 遗留 | **部分成立（其中 DATE 部分与 C9 重复）**：`DATE` 截断已在 C9「遗留取舍」登记；`BigDecimal→Double` **不算缺陷**（FLOAT64 列本身就是双精度），真正成立的是「收敛过程无日志」。**2026-12-01 扩大范围**：用户决定修法为「全类型可收敛、数据必须能写入」，故 C11 从「补日志」升级为「补齐全类型收敛矩阵」——时间家族其余类型与 `BOOLEAN`/`STRING`/`BINARY` 错配当前会在 `validateValue` 抛异常导致 ETL 失败，这一后果原核验未覆盖 |
 | R7 依赖 `Integer.MIN_VALUE` | **并入 E9** | **成立**（低危）：同一类的「SchemaCrawler 内部约定耦合」，并入 E9 的拆分类条目，不单列 |
 | D1 方言能力三处分裂 | **E8**（新） | **成立** |
 | D2 486 行七类职责 | **E9**（新） | **成立** |

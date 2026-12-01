@@ -9,3 +9,5 @@
 /drivers/*.jar
 
 .workbuddy/
+.archify/
+.memsearch/

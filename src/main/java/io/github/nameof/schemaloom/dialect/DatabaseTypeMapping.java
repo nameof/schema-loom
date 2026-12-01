@@ -21,11 +21,19 @@ public final class DatabaseTypeMapping {
      * 目标驱动会直接报「无法识别的 JDBC 类型」（DB2 实测 ERRORCODE=-4228）。
      */
     private final LogicalType degradesTo;
+    /**
+     * JDBC写入 null 值（PreparedStatement#setNull），绑定单独的SQL类型码；为 null 表示跟随LogicalType
+     * 例如老版本Oracle不支持BOOLEAN类型，实际列类型会被创建为 NUMBER(1)，但ojdbc 19c 在NUMBER列上使用 setNull(BOOLEAN)
+     * 直接报 ORA-17004（无效的列类型），而 setBoolean 与 setNull(INTEGER) 实测均通过
+     */
+    private final Integer nullBindSqlType;
 
-    private DatabaseTypeMapping(boolean supported, Function<FieldSchema, String> ddlTypeResolver, LogicalType degradesTo) {
+    private DatabaseTypeMapping(boolean supported, Function<FieldSchema, String> ddlTypeResolver,
+                                LogicalType degradesTo, Integer nullBindSqlType) {
         this.supported = supported;
         this.ddlTypeResolver = ddlTypeResolver;
         this.degradesTo = degradesTo;
+        this.nullBindSqlType = nullBindSqlType;
     }
 
     public static DatabaseTypeMapping supported(String ddlType) {
@@ -40,18 +48,29 @@ public final class DatabaseTypeMapping {
     public static DatabaseTypeMapping degraded(String ddlType, LogicalType degradesTo) {
         if (ddlType == null || ddlType.trim().isEmpty()) throw new IllegalArgumentException("ddlType is blank");
         return new DatabaseTypeMapping(true, field -> ddlType,
-                Objects.requireNonNull(degradesTo, "degradesTo is required"));
+                Objects.requireNonNull(degradesTo, "degradesTo is required"), null);
     }
 
     public static DatabaseTypeMapping supported(Function<FieldSchema, String> ddlTypeResolver) {
-        return new DatabaseTypeMapping(true, Objects.requireNonNull(ddlTypeResolver, "ddlTypeResolver"), null);
+        return new DatabaseTypeMapping(true, Objects.requireNonNull(ddlTypeResolver, "ddlTypeResolver"), null, null);
     }
 
-    public static DatabaseTypeMapping unsupported() { return new DatabaseTypeMapping(false, null, null); }
+    public static DatabaseTypeMapping unsupported() { return new DatabaseTypeMapping(false, null, null, null); }
     public boolean isSupported() { return supported; }
 
     /** 降级后的逻辑类型；null 表示未降级。 */
     public LogicalType degradesTo() { return degradesTo; }
+
+    /** null 绑定的 JDBC 类型码覆盖；null 表示跟随逻辑类型 */
+    public Integer nullBindSqlType() { return nullBindSqlType; }
+
+    /**
+     * 覆盖 null 绑定使用的 JDBC 类型码，不影响 DDL、非 null 绑定与降级语义。
+     * 仅用于目标驱动不认识逻辑类型原生类型码、但语义本身无损的场景。
+     */
+    public DatabaseTypeMapping nullBindAs(int sqlType) {
+        return new DatabaseTypeMapping(supported, ddlTypeResolver, degradesTo, sqlType);
+    }
 
     public String getDdlType(FieldSchema field) {
         if (!supported) throw new IllegalStateException("database type mapping is unsupported");

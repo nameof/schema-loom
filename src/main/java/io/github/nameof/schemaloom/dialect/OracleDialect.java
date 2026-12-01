@@ -45,10 +45,12 @@ final class OracleDialect extends AbstractDialect {
 
     private java.util.Map<LogicalType, DatabaseTypeMapping> mappings() {
         java.util.EnumMap<LogicalType, DatabaseTypeMapping> mappings = new java.util.EnumMap<LogicalType, DatabaseTypeMapping>(LogicalType.class);
-        // Oracle 的 SQL 层没有原生 BOOLEAN 列类型（23ai 之前）。驱动会把布尔绑成原生布尔字面量，
-        // 落到 CHAR(1) 会被隐式转成 'TRUE'/'FALSE' 而报 ORA-12899（值太大）；
+        // Oracle 的 SQL 层没有原生 BOOLEAN 列类型（23ai 之前）。
+        // 驱动会把布尔绑成原生布尔字面量，落到 CHAR(1) 会被隐式转成 'TRUE'/'FALSE' 而报 ORA-12899（值太大）；
         // NUMBER(1) 与驱动的布尔绑定、setString('1') 以及 getObject(Boolean.class) 读回均兼容。
-        mappings.put(LogicalType.BOOLEAN, DatabaseTypeMapping.supported("NUMBER(1)"));
+        // 此外，对于此类型的null 绑定必须覆盖为 INTEGER：ojdbc 19c 不认识类型码 BOOLEAN，setNull(BOOLEAN) 当场报
+        // ORA-17004（无效的列类型），而setNull(INTEGER) 与 setBoolean 在 19.33 / 23.26 实测均通过（C10）。
+        mappings.put(LogicalType.BOOLEAN, DatabaseTypeMapping.supported("NUMBER(1)").nullBindAs(java.sql.Types.INTEGER));
         mappings.put(LogicalType.INT16, DatabaseTypeMapping.supported("NUMBER(5)"));
         mappings.put(LogicalType.INT32, DatabaseTypeMapping.supported("NUMBER(10)"));
         mappings.put(LogicalType.INT64, DatabaseTypeMapping.supported("NUMBER(19)"));
