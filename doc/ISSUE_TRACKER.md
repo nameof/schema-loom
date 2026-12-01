@@ -5,7 +5,9 @@
 **更新规则**：每解决一条，把该条从「待办」移到文末「已解决归档」并标注解决日期；部分解决的留在
 「部分解决」区并写明残余问题。待办区里剩下的，一律是还没动的。
 
-**最后更新**：2026-11-28（B12 解决：SQL Server 加入 `SC_WITHOUT_DATABASE_PLUGIN` 旁路，元数据枚举回归「跟随连接库」语义；根因实测推翻「疑似用登录默认库」的原猜测——插件枚举全部非系统库、无视连接库，master 永不可见，详见第四、五节）；
+**最后更新**：2026-11-30——**C10 验证并解决**：ojdbc8 19.33 实机复现「对 `NUMBER(1)` 列 `setNull(Types.BOOLEAN=16)` 当场报 ORA-17004（无效的列类型）」，而 `setBoolean` 与 `setNull(INTEGER)` 均通过——风险仅在 null 绑定路径。按「null 绑定类型码覆盖」修复：`DatabaseTypeMapping` 新增 `nullBindAs(int)`（DDL 用 A、null 绑定按 B、语义不降级的第三档位），Oracle BOOLEAN 声明 null 绑定按 INTEGER，`nullSqlType()` 优先读覆盖值。老驱动走框架完整写入路径（true/null/false 三行）回归通过，详见第四、五节；
+此前 2026-11-29（两项）——①**B14 验证解决**：KingbaseES 容器实测 `includeTables` 下推在旁路与插件两条路径下均精确命中，四种表名模式全部正确，排除「Oracle 类误解析」疑虑，定性为**已验证非缺陷**；黑名单/白名单策略不统一仍留 E8，实测证据已沉淀到 `doc/DESIGN_REFACTOR.md` 1.5 节。②**B16 解决**（B14 实测中顺带发现）：KingbaseES 产品名含子串 `gbase`，被统计查询族路由误判为 GBase、走 MySQL 系查询必挂，分族顺序调整后 `KingbaseIntegrationTest` 首次真正全绿，详见第四、五节；
+此前 2026-11-28（B12 解决：SQL Server 加入 `SC_WITHOUT_DATABASE_PLUGIN` 旁路，元数据枚举回归「跟随连接库」语义；根因实测推翻「疑似用登录默认库」的原猜测——插件枚举全部非系统库、无视连接库，master 永不可见，详见第四、五节）；
 此前 2026-11-28（B15 解决：三库实机复现后按「方言层不再改写大小写、大写化收敛到输入层 `normalizeIdentifier`」修复，Oracle 补入输入层大写化名单，详见第四节归档与第五节 2026-11-28 追加）；
 此前 2026-11-25（E5 解决：`Target.close(commit)` 删除内部 writeFailed 否决、无条件服从，无参 `close()` 保留保守默认防 try-with-resources 误提交，SKIP_BATCH+REPLACE 经决策维持 PARTIAL 提交并文档化，详见第四节归档）；
 此前 2026-11-24（D1 部分解决：探测 Schema 改用 `setMaxRows(1)`，7 库实机对比后否决台账原列的两条建议修法，残余与依据见第三、五节；同日 D6 经反编译核验为非缺陷，移入已验证非缺陷区；D9 撤销单独立项，产品名重复嗅探并入 E8、正则卫生项并入 E13，待办移除；**G 组整体移除**——G1 已解决归档删除、G2 / G3 未立项即移除；**D2 移除**——项目定位为只保证 API 调用边界，不深入定制各 JDBC 驱动私有逻辑，设计边界记录见第七节附带说明；**E7 移除**——长表名超方言标识符上限属极端场景，暂不投入，聚焦主要问题优化，后续如有人反馈或实际遇到再立项）；
@@ -18,12 +20,12 @@
 | 分组 | 待办 | 部分解决 | 已解决 | 已验证非缺陷 | 小计 |
 |---|---|---|---|---|---|
 | A 数据丢失 / 状态误报 | 0 | 0 | 4 | 0 | 4 |
-| B 各数据库特有分支 | 1 | 1 | 11 | 2 | 15（B15 视图定义查询无条件大写、B12 SQL Server 插件枚举无视连接库均已于 2026-11-28 解决归档） |
-| C 类型系统与编解码 | 2 | 0 | 8 | 1 | 11（新增 C10 布尔 DDL 与绑定类型码分裂、C11 coerce 静默收敛） |
+| B 各数据库特有分支 | 0 | 1 | 12 | 3 | 16（B15 / B12 已于 2026-11-28 解决归档；B14 于 2026-11-29 实机验证为非缺陷；B16 于 2026-11-29 实测复现并修复归档，**待办清空**） |
+| C 类型系统与编解码 | 1 | 0 | 9 | 1 | 11（C10 于 2026-11-30 实机验证并修复归档；待办仅剩 C11 coerce 静默收敛） |
 | D 性能与资源 | 3 | 1 | 2 | 1 | 7（D1 部分解决；D6 核验为非缺陷归档；D9 并入 E8 / E13、D2 因项目边界决策移除，待办仅剩 D3 / D5 / D8） |
 | E 设计与耦合 | 8 | 0 | 4 | 0 | 12（新增 E8~E14；E7 移除；E5 解决归档：`close(commit)` 无条件服从 + 无参 `close()` 保守默认） |
 | F 元数据与文档不一致 | 2 | 0 | 2 | 0 | 4 |
-| **合计** | **17** | **2** | **30** | **4** | **53** |
+| **合计** | **15** | **2** | **32** | **5** | **54** |
 
 > 2026-11-21 修正计数口径：原表「已解决 28」把 C5 算进去了，而归档表实际只有 27 行；
 > B 组小计把 B6 / B7 算进小计却没算进任何一列，导致「合计 46」与「15+1+28=44」对不上。
@@ -31,8 +33,8 @@
 
 **建议处理顺序**
 
-1. **先验证再动手**：B14（KingbaseES 表名下推未实测）、C10（老版 ojdbc 布尔 null 绑定未验证）、
-   E10（位置对齐未构造出触发场景）—— 见第六节
+1. **先验证再动手**：E10（位置对齐未构造出触发场景）—— 见第六节
+   （B14 已于 2026-11-29 验证为非缺陷移出；C10 已于 2026-11-30 实机验证并修复归档）
 2. **结构性重构**：E8 → E9 → E10 → E11 / E12（E8 是 B14 / B15 的共同根因，D9 的产品名重复嗅探也已并入本条，
    不收敛就会继续按补丁堆叠）
 3. **D / F / 小清理**（E13 / E14）可批量做
@@ -59,19 +61,16 @@
 
 ### B 组：各数据库特有分支缺失 / 写错
 
-| 编号 | 位置 | 问题与后果 | 建议修法 | 依据 |
-|---|---|---|---|---|
-| B14 | `DatabaseMetadataService#pushesTableFilter`(211-215) / `#pushesSchemaFilter`(179-184) / `MetadataQuery#fromConnectionInfo`(35-38) | 同一件事两套相反策略：表名下推是**黑名单**（产品名不含 oracle 就放行），schema 下推是**白名单**（只放 sql server / `dm dbms` / db2）。KingbaseES 会被放行做表名下推，而同文件 `MetadataQuery` 自己写着「KingbaseES 兼容 PostgreSQL 但 SchemaCrawler 的 schema 模式匹配不兼容」。后果：KingbaseES 上 `includeTables` 一旦像 Oracle 那样被插件误解析，精确表名查询就会落空 → 目标表被判为不存在、重复建表（与 B11 同一类致命路径）。两处对「读不到产品名」的处理也不一致（表名侧放行、schema 侧保守） | 把「能否下推表名 / schema」收敛成同一份方言能力表（见 E8）；KingbaseES 在未实测前按 Oracle 处理（不下推表名），读不到产品名时统一按「不下推」保守处理 | **存疑**：策略相反已实证；KingbaseES 的实际后果未实机验证 |
+**本组待办已清空**（2026-11-29：B14 实机验证为非缺陷，移入已验证非缺陷区；此前 B15 / B12 已于 2026-11-28 解决归档）。
 
-> B12（SQL Server 按表名查询落空）已于 2026-11-28 解决归档，见第四节；本组待办仅剩 B14。
+> B12（SQL Server 按表名查询落空）已于 2026-11-28 解决归档，见第四节；B14（KingbaseES 表名下推存疑）已于 2026-11-29 验证为非缺陷，见已验证非缺陷区。
 
 ### C 组：类型系统与编解码
 
-C1~C9 已处理完（C5 实机验证为非缺陷），明细见第四节归档；2026-11-21 新增两项待办：
+C1~C9 已处理完（C5 实机验证为非缺陷），C10 于 2026-11-30 实机验证并修复归档（见第四节）；待办仅剩 2026-11-21 新增的 C11：
 
 | 编号 | 位置 | 问题与后果 | 建议修法 | 依据 |
 |---|---|---|---|---|
-| C10 | `OracleDialect#mappings`(51) + `JdbcTableTarget#nullSqlType`(316-320) + `DatabaseTypeMapping` | BOOLEAN 在 Oracle 建成 `NUMBER(1)`，但声明用的是 `supported()` 而非 `degraded()`，`degradesTo` 为 null → null 绑定回落到 `Types.BOOLEAN(16)`。23.26 上 `setNull(16)` 实测通过，风险集中在 23ai 之前的 ojdbc（驱动不保证对非 BOOLEAN 列接受 16）。结构性缺口：`DatabaseTypeMapping` 只能表达「降级」，无法表达「DDL 用 A、绑定按 B、但语义不降级」，`JdbcValueCodec#degradeValue`(56-63) 也只覆盖 `Offset*` 两种 | 给 `DatabaseTypeMapping` 增加「绑定类型码覆盖」（如 `bindAs(int)`），BOOLEAN→NUMBER(1) 声明为绑定 INTEGER；或至少把 19c 及更早的 ojdbc 列入兼容矩阵实测 | **存疑**：23.26 未复现，老驱动未验证 |
 | C11 | `LogicalTypeCatalog#coerce`(51-65) | 收敛全程无日志。`LocalDateTime→LocalDate` 截断时分秒已是 C9 登记的遗留取舍；数值侧 `BigDecimal→Float/Double` 在 Oracle `FLOAT`（两套元数据判定不同）这类场景也会静默改精度 —— 数值收敛本身不算缺陷（FLOAT64 列就是双精度），但**无法从日志判断到底有没有发生过收敛**，与 B8「降级必 warn」、`JdbcTableTarget#validateCapabilities` 的可观测原则不一致 | 在 `coerce` 真正改变对象类型时打 debug（同一字段首次 warn 即可），不改变收敛行为 | 推断 |
 
 ### D 组：性能与资源
@@ -148,6 +147,8 @@ C1~C9 已处理完（C5 实机验证为非缺陷），明细见第四节归档�
 | E5 | A 组重构后前提已变：目标内部 `writeFailed` 闩在批次失败时置位、`ISOLATE_AND_CONTINUE` 降级逐行恢复也不清除 → `EtlTask` 判 PARTIAL 以 `close(true)` 显式提交时被闩静默否决，临时表删除、整表迁移作废，而 `EtlResult` 仍报 PARTIAL（提交语义）——双决策点复发且状态说谎。`SKIP_BATCH` 同病（整批丢弃后闩拦截换表，同样静默） | 提交契约收敛两层（评审决策）：①`close(boolean)` 删除闩否决，**无条件服从**调用方 commit——显式传参即唯一决策点；②无参 `close()`（AutoCloseable 隐式入口，调用方从未表达意图）保留保守默认 `close(!writeFailed)`，try-with-resources 异常收尾不会提交半截数据。`JdbcTableTarget` / `XlsxTarget` 同构改造，`Target` 接口 javadoc 固化两层契约；`SKIP_BATCH`+`REPLACE` 经决策维持 PARTIAL 提交（整批丢失由 `failed` 计数与错误摘要感知），README / PUBLIC_API_GUIDE 补组合语义说明。主代码核对：无参 `close()` 在主代码 0 调用（`EtlTask` 恒用 `close(commit)`）。新增回归 `replaceCloseWithExplicitCommitSwapsDespiteEarlierWriteFailure`（H2：写失败置闩 → 好行重写 → 显式 `close(true)`，修复前 `expected:<fine> but was:<keep>` 实证缺陷、修复后换表成功），全量单测无回归 | 2026-11-25（H2 实机复现 + 回归） |
 | B15 | `Db2Dialect#viewDefinitionQuery` / `DmDialect#viewDefinitionQuery` / `OracleDialect#viewDefinitionQuery` 无条件 `toUpperCase` 查 `SYSCAT.VIEWS` / `ALL_VIEWS`，B5 留下的「双引号包裹精确保留大小写」逃生口在视图迁移路径失效：加引号小写视图 `"v_lower"` 迁移必失败，报「view definition is unavailable; verify metadata permissions」（误导，非权限问题）。**2026-11-28 三库实机复现（DB2 / 达梦 / Oracle，正向对照未加引号视图全部通过）**，由推断升级实证 | 与 B5 分层对齐：①三个方言的 `viewDefinitionQuery` 视图名与 owner 一律按入参原样使用，删除 `toUpperCase`；②台账原建议的缺口补上——`DatabaseConnectionInfo#uppercasesIdentifiers()` 原本只覆盖 DB2 / DM，**Oracle 补入**（Oracle 未加引号标识符本就按大写存储，此前靠方言层 `toUpperCase` 顶替输入层职责，直接删方言大写化会使 Oracle 未加引号小写输入回退）。同步调整 `DialectTest#bindsViewNamespaceAsParameters`（Oracle 断言改为原样传递）与 `DatabaseConnectionInfoTest`（补 Oracle 大写化 / 引号逃生口用例）。新增回归 `ViewDefinitionCaseProbeIntegrationTest`（三库 × 正向对照 + 加引号小写场景）。全量单测 152 项通过；`Db2IntegrationTest` / `DmIntegrationTest` / `OracleEtlIntegrationTest` 回归通过。与 DESIGN_REFACTOR.md P2「视图名去大写」方向一致（profile 化部分仍留待 E8 / 重构） | 2026-11-28（DB2 / 达梦 / Oracle 实机复现 + 修复验证） |
 | B12 | SQL Server 连接会话落在 `master` 时，SchemaCrawler SQL Server 插件只返回 `sl_source` / `sl_target` 库的 `user_info`，master 里真实存在的 12 张 `sl_*` 表一张不可见；`sl%`、精确表名查询全部 0 张 → 按表名查询落空，SQL Server 作为 Source/Target 时目标表被判「不存在」、ETL 不可用。**2026-11-28 复测实证根因，原「疑似用登录默认库」猜测被推翻**：插件枚举「全部非系统库」且无视连接 URL 的 databaseName（连 master、连 sl_source 返回结果完全相同），master 等系统库永不出现 | `DatabaseMetadataService#loadCatalogWithCompatibility` 把 SQL Server 加入 `SC_WITHOUT_DATABASE_PLUGIN=sqlserver` 旁路（与 PostgreSQL / KingbaseES / DB2 同机制）：通用 JDBC `getTables` 跟随当前连接库，master / sl_source 实测与驱动原始元数据完全一致。原台账建议的 includeCatalogs 下推方案被实测否决——插件根本不枚举 master，下推只会把「返回错表」变成「返回空表」，救不了 B12 原始症状。旁路代价：通用模式经 `getCatalogs()` 枚举全部库且会把 sys / INFORMATION_SCHEMA 一并枚举（无过滤全量 630 张），由 schema 下推（`pushesSchemaFilter` 放行 sql server）与下游精确匹配兜住；主流程带 catalog 的查询（`config.table(...)` 路径）经 `namespacePattern` 精确锁定不受影响。回归：`SqlServerEtlIntegrationTest` 2/2（用例零改动，硬编码 `catalog=master` 断言通过，IDENTITY / 计算列 / REPLACE / 表与视图 APPEND 迁移全绿）、新增回归探针 `SqlServerB12ProbeIntegrationTest` 3/3、TypeBindingProbe 15/15（含 SQL Server 类型绑定 / null 矩阵 / 跨库 ETL）、全量套件 56 项除 Oracle 环境问题（见第五节）外全绿 | 2026-11-28（SQL Server 2022 容器实机复现 + 修复验证） |
+| B16 | KingbaseES 的 `getTableStatistics` / `getSchemaStatistics` 必挂：`JdbcDatabaseStatisticsReader`(37/48) 按产品名**子串**选统计查询族，而产品名 `KingbaseES` 含子串 `gbase`（kin-**gbase**-e），先判 GBase 分支 → 被路由进 MySQL 兼容查询（`INFORMATION_SCHEMA.TABLES` 的 `TABLE_ROWS` / `DATA_LENGTH` 列），KingbaseES（PG 系）没有这些列，报 `column "table_rows" does not exist`。**`KingbaseIntegrationTest` 的统计断言（:70）因此从未在该镜像上真正通过过**。产品名子串匹配脆性的又一实例（与 E8 / 原 D9 同根源），由 B14 验证跑 KingbaseES 集成测试顺带暴露 | 统计查询族分族顺序调整：`postgresql \|\| kingbase` 判断提到 mysql/mariadb/gbase 之前（`table()` / `schema()` 两处同改），并注释说明子串碰撞；GBase 8a 判定不受影响（其产品名不含 kingbase）。实测：修复前 `getTableStatistics` 报上述 SQL 错误，修复后返回 PG 系统计（`n_live_tup` / `pg_relation_size` / `pg_indexes_size`），`KingbaseIntegrationTest` 全绿，B14 探针 2/2 | 2026-11-29（KingbaseES V009R001C010 实机复现 + 修复验证） |
+| C10 | Oracle BOOLEAN 建成 `NUMBER(1)` 但映射声明 `supported()`（语义无损不降级），null 绑定回落 `Types.BOOLEAN(16)`。**ojdbc8 19.33 实机复现**：对 `NUMBER(1)` 列 `setNull(1, 16)` 在绑定当场报 **ORA-17004（无效的列类型: 16）**，BOOLEAN 列写 null 必失败；`setBoolean(true/false)`（落 1/0）与 `setNull(4)` 均通过，23.26 基线四组全过——风险仅在 null 绑定路径，比原猜测更窄。结构缺口属实：`DatabaseTypeMapping` 只有 supported / degraded 两档，表达不了「DDL 用 A、null 绑定按 B、语义不降级」 | `DatabaseTypeMapping` 新增 `nullBindAs(int)` 类型码覆盖（不影响 DDL、非 null 绑定与降级语义，不触发降级告警）；`OracleDialect` BOOLEAN 声明 `.nullBindAs(Types.INTEGER)`；`JdbcTableTarget#nullSqlType` 优先读覆盖值。**未走 degraded 机制**：BOOLEAN→NUMBER(1) 无损，报「已降级」warn 属误导，且会连带改变实测正常的 `setBoolean` 路径。新增单测 `overridesOracleBooleanNullBindTypeCode` / `nullBindAsKeepsDdlAndDegradation`；探针 `OracleBooleanBindProbeIntegrationTest` 3/3（含老驱动经临时驱动描述符走框架完整写入路径：MemorySource→JdbcTableTarget 写 true/null/false 三行 `SUCCESS written=3`，修复前该路径必报 ORA-17004）。全量单测 154 项通过 | 2026-11-30（ojdbc8 19.33 + Oracle 23ai Free 实机复现 + 修复验证，见第五节） |
 
 **A 组改动的接口影响（2026-11-21 重构为最终形态）**：`Target` 新增 `default void close(boolean commit)`（默认转发给 `close()`，现有外部实现零改动；`close()` 保持抽象）。提交决策在 `EtlTask` 单点完成：`commit = (状态为 SUCCESS/PARTIAL)`，即「读完整且未崩溃」才以 `close(true)` 提交，`FAILED`/`CANCELLED` 以 `close(false)` 只清理。带两阶段语义的目标（JDBC REPLACE 临时表、CSV/XLSX `.part`）据此决定换表/覆盖或保留原数据；实现内部保留 `writeFailed` 安全闩（自身发生过异常时禁止提交，防止吞异常的调用方误提交部分数据）。不经 `EtlTask` 直接 `prepare → write → close` 的调用方行为与最初一致（`close()` 等价 `close(true)` 即提交）。
 **2026-11-25 修订（E5）**：安全闩的否决权从 `close(boolean)` 移除——显式传入的 commit 被无条件服从，不再被内部状态静默否决（吞异常的上层以 PARTIAL 显式提交属合法决策，见归档）；无参 `close()` 作为 AutoCloseable 隐式入口改为保守默认 `close(!writeFailed)`（发生过异常视为不提交），不再是「等价 `close(true)`」，try-with-resources 异常收尾路径因此保留原数据。
@@ -160,6 +161,7 @@ C1~C9 已处理完（C5 实机验证为非缺陷），明细见第四节归档�
 | B7 | GBase 8a 可能不支持 `ALTER TABLE ... RENAME TO`，应改用 `RENAME TABLE a TO b` | **当前实现是对的**。GBase 8a 9.5.3 上 `ALTER TABLE sl_rename_src RENAME TO sl_rename_dst` 执行成功，手册里的 `RENAME TABLE a TO b` 同样成功，两种语法都支持，无需改动 | 2026-10-29 |
 | C5 | `LogicalTypeCatalog#nullable` 用 `rs.getObject(index, Class)`（JDBC 4.1），担心部分国产库老驱动未实现 → `AbstractMethodError` | **6 个真实驱动全部正常**：SQL Server 13.6、DB2 4.34.30、达梦 8、PostgreSQL 42.2.2、GBase 9.5、Oracle 23.26，`getObject(int, Integer.class/BigDecimal.class/Boolean.class)` 均返回正确值。JDBC 4.1 是 Java 7（2011）就引入的接口方法，仓库自带的驱动全部实现，无法复现。残余风险只在 JDK7 之前编译的驱动上，未做防御性改写（改写反而会引入取值语义差异） | 2026-11-06 |
 | D6 | `JdbcDatabaseStatisticsReader` 构造器再包一个 `SingleConnectionDataSource`，与 `JdbcExecutionAdapter` 里的并存 → 「两处各自改 autoCommit 会互相踩」 | **autoCommit 指控不成立（反编译 spring-jdbc 5.3.39 静态核验）**：`SingleConnectionDataSource(Connection, boolean)` 构造路径与 `getConnection()` 均不触碰 autoCommit（`prepareConnection` 只在无参自建连接的 `initConnection()` 里调用，两个包装都只是关闭抑制代理）；真正改 autoCommit 的只有 adapter 侧的 `DataSourceTransactionManager`（batchUpdate 事务内关闭、事务后还原），且 `ConnectionProvider` javadoc 已明确禁止不同任务并发共享 provider。「每次统计调用重复包装 DataSource + 重复读产品名」的浪费属实，不单独立项，并入 E1 统一收敛 | 2026-11-24 |
+| B14 | KingbaseES 被「表名下推黑名单」（产品名不含 oracle 即放行）放行做 `includeTables` 下推，而同文件 `MetadataQuery` 自己记录了「SchemaCrawler 的 schema 模式匹配对 KingbaseES 不兼容」——担心 `includeTables` 像 Oracle（B11）那样被插件误解析 → 精确表名查询落空 → 目标表误判不存在、REPLACE 重复建表 | **实测不成立**（KingbaseES V009R001C010 容器 + kingbase8-8.6.0 驱动，探针 `KingbaseB14ProbeIntegrationTest`）：ground truth public 下 3 张表；`includeTables=^.*user_info.*$` 在通用 JDBC 旁路（`SC_WITHOUT_DATABASE_PLUGIN=postgresql`，项目实际路径）与不旁路两种模式下均精确命中 `user_info`；`listTables` 的 `%`（5 张，额外含 KingbaseES public 自带系统视图 `sys_stat_statements*`，属 PG 系已知行为）/ `S%`（4 张）/ 精确表名（1 张）/ `%USER%`（2 张）四种模式全部正确，`getTable(user_info)` 命中。「表名下推黑名单 vs schema 下推白名单」的策略不统一仍是 E8 的结构问题，但 KingbaseES 本身无 Oracle 类缺陷，维持放行；实测证据沉淀到 `doc/DESIGN_REFACTOR.md` 1.5 节，供方言能力表填值 | 2026-11-29 |
 
 ---
 
@@ -463,6 +465,44 @@ C=`SELECT * FROM (<sql>) SL_D1_WRAP WHERE 1=0`、D=`setMaxRows(1)` + 执行原 S
 
 ---
 
+### 2026-11-29 追加（B14 KingbaseES 表名下推实测）
+
+容器：`schema-loom-kingbase-it`（KingbaseES `V009R001C010`，127.0.0.1:14321，`start-kingbase-integration.ps1` 同款参数，密码进程级注入）。
+探针 `KingbaseB14ProbeIntegrationTest`（连接信息走 `SCHEMALOOM_IT_KINGBASE_*` 环境变量）：驱动原始 getTables、项目 API 四种模式、`includeTables` 旁路/插件双路对比。
+
+**Ground truth**：public 下 3 张表（`user_info` / `sl_b14_orders` / `sl_b14_users`）。
+
+**四种模式（项目 API，恒走通用 JDBC 旁路）**：
+
+| 模式 | 命中 | 判定 |
+|---|---|---|
+| `%` | 5 张（3 张测试表 + KingbaseES public 自带系统视图 `sys_stat_statements` / `sys_stat_statements_all`） | 正确（PG 系已知行为，下游精确匹配兜住） |
+| `S%` | 4 张（sl_b14_orders / sl_b14_users / sys_stat_statements*） | 正确 |
+| 精确表名 `user_info` | 1 张 | 正确（B11 在 Oracle 上的失败点，此处命中） |
+| `%USER%` | 2 张（sl_b14_users / user_info） | 正确（大小写不敏感） |
+
+**includeTables 双路对比**：`^.*user_info.*$` 在旁路（`SC_WITHOUT_DATABASE_PLUGIN=postgresql`）与不旁路两种模式下均命中 `user_info` 1 张——即使不走旁路也不存在 Oracle 类误解析。
+
+**结论**：B14 疑虑排除，非缺陷归档；`pushesTableFilter` 维持 KingbaseES 放行，Javadoc 已固化实测依据；策略统一收敛留待 E8 / DESIGN_REFACTOR 主线 A（实测证据见其 1.5 节）。
+
+**顺带发现并修复 B16**：跑既有 `KingbaseIntegrationTest` 回归时，`getTableStatistics` 报 `column "table_rows" does not exist`——`JdbcDatabaseStatisticsReader` 按产品名子串选统计查询族，`KingbaseES` 含子串 `gbase`（kin-gbase-e）被先判入 GBase 分支、误走 MySQL 系查询。修复：`postgresql || kingbase` 分族提到 mysql/mariadb/gbase 之前（`table()` / `schema()` 两处同改）。修复后 `KingbaseIntegrationTest` 全绿（含统计断言）、B14 探针 2/2、全量单测无回归。产品名子串匹配脆性属 E8 根源问题，B16 是其第三个实锤案例（前两个：`dm dbms` 与 `dm` 两种形态、产品名重复嗅探），详见第四节 B16 归档。
+
+### 2026-11-30 追加：C10 老版 ojdbc 布尔 null 绑定（ojdbc8 19.33 + Oracle 23ai Free）
+
+**验证方式**：从 Maven Central 下载 ojdbc8 19.33.0.0（19c 最新补丁，存 `drivers/ojdbc8-19.33.0.0.jar`，不注册驱动描述符），探针 `OracleBooleanBindProbeIntegrationTest` 用独立 `URLClassLoader` 直连现有 Oracle 23ai Free 容器（`schema-loom-oracle-it`），建 `SL_C10_BOOL(id NUMBER(10), b NUMBER(1))` 跑三组绑定；bundled 23.26 走框架加载路径作基线。老驱动不认识 BOOLEAN，其绑定行为与服务端版本无关，故未另起 19c 服务端（19c 企业版镜像需 Oracle 账号且体积巨大）。
+
+| 绑定方式 | ojdbc 23.26（基线） | ojdbc 19.33（老驱动） |
+|---|---|---|
+| `setNull(Types.BOOLEAN=16)` | OK，落 null | **失败：SQLState=99999 errorCode=17004「无效的列类型: 16」，绑定当场被拒** |
+| `setBoolean(true)` / `setBoolean(false)` | OK，落 1/0 | OK，落 1/0 |
+| `setNull(Types.INTEGER=4)` 对照 | OK，落 null | OK，落 null |
+
+**结论**：C10 由存疑转实证——老驱动认识 `setBoolean`（内部转 NUMBER 1/0），但不认识 null 绑定类型码 16，框架 `nullSqlType()` 回落 16 导致 BOOLEAN 列写 null 必炸；非 null 路径无风险。
+
+**修复验证**：`nullBindAs(INTEGER)` 覆盖后，老驱动经临时驱动描述符（`JdbcDriverLoader(root)`）走框架完整写入路径（MemorySource → JdbcTableTarget，REPLACE），true/null/false 三行 `SUCCESS written=3`，读回 1/null/0 正确；23.26 基线不受影响；全量单测 154 项通过。`OracleEtlIntegrationTest` 中硬编码 `SCHEMALOOM` 账号的两个用例因 it-env.sh 凭据不匹配报 ORA-01017（连接阶段失败，既有环境问题，与本次改动无关），走 `sl_source` 的 REPLACE 用例通过。
+
+---
+
 ## 六、需实机验证的条目
 
 以下条目的结论来自语法规范推导，**没有在真实数据库上复现过**。动手改之前先确认，避免改了不存在的 BUG。
@@ -472,8 +512,6 @@ C=`SELECT * FROM (<sql>) SL_D1_WRAP WHERE 1=0`、D=`setMaxRows(1)` + 执行原 S
 | B1 | MySQL/MariaDB 上 SchemaCrawler 是否把主键索引暴露到 `table.getIndexes()`。**H2 上实测不会**（SchemaCrawler 自行排除）→ 那么 B1 描述的「必报 `CREATE INDEX PRIMARY`」可能压根不可复现 | 找台 MySQL，读 `TableInfo#getIndexes()` 看有没有名为 PRIMARY 的行 |
 | B10 | MySQL 系真实库上，注释里的反斜杠转义是否如预期 | MariaDB 容器已就绪（`schema-loom-mariadb-it`，localhost:13306，root/Root_IT_2026），建一个注释含 `\` 的表跑迁移即可 |
 | A 组回归 | 提交流程（close 即提交 + `<表>_old` 备份换表）在**尚未跑通**的方言上的 rename 行为：Oracle 30 字符标识符上限（表名 + `_old` / `_tmp` 可能超长）、SQL Server `sp_rename`（三段名丢库段）、MariaDB / GBase | DB2 / 达梦 / PostgreSQL / Oracle（2026-11-11，B13）已验证通过（见第五节）。2026-11-14 回退为 close 即提交后，DB2 / 达梦 / PostgreSQL 复验连续两遍通过、`_old` 无残留。剩余：SQL Server（需先修 B12）、MariaDB / GBase |
-| B14 | KingbaseES 上 `includeTables` 下推是否真的会像 Oracle 那样被插件误解析（决定 B14 是「已发生」还是「潜在」） | 起 KingbaseES 容器，建 `user_info` 后跑 `listTables`：`%` / `S%` / 精确表名 / `%USER%` 四种模式对比条数；再设 `SC_WITHOUT_DATABASE_PLUGIN=postgresql` 复跑一次 |
-| C10 | 19c 及更早的 ojdbc 上，对 `NUMBER(1)` 列执行 `setNull(Types.BOOLEAN=16)` / `setBoolean` 是否被拒 | 起 Oracle 19c 容器，`CREATE TABLE t(b NUMBER(1))`，分别跑 `ps.setNull(1,16)`、`ps.setBoolean(1,true)`、`ps.setNull(1,4)` 三组，记录 ORA 码 |
 | E10 | `align` 的位置对齐是否能被真实场景触发（决定它是「潜在」还是「已有 BUG」） | 构造列顺序与 SchemaCrawler 不一致的对象：视图里 `SELECT b, a FROM t` 让驱动顺序 ≠ DDL 顺序；或临时改 `listTables` 的列排序后跑 `JdbcTableSource#read`，看是否整列错位且无异常 |
 
 ---
@@ -497,7 +535,7 @@ C=`SELECT * FROM (<sql>) SL_D1_WRAP WHERE 1=0`、D=`setMaxRows(1)` + 执行原 S
 ## 八、2026-11-21 审查合并记录（`8ad61b9f..HEAD` 方言补丁集）
 
 来源：外部审查清单《代码审查计划：8ad61b9f → HEAD 的多库方言补丁集》，含 7 条正确性、8 条设计耦合、8 条卫生项，共 23 条。
-**逐条对照代码核验后合并，不照抄**：成立 17 条、部分成立 4 条（其中 B14 / C10 结论待实机验证）、
+**逐条对照代码核验后合并，不照抄**：成立 17 条、部分成立 4 条（B14 已于 2026-11-29 验证为非缺陷；C10 已于 2026-11-30 实机验证并修复）、
 重复既有条目 1 条、不成立 1 条（`dropTemporaryIfPresent`，见下表）。
 行号已按当前代码重新核对（清单基于 `3b18b2f`，当前 HEAD 为 `91f1eea` 且工作区含 A1~A4 未提交改动，
 例如 Db2 视图大写从清单写的 `62/65` 实际位于 `46-50`）。
@@ -506,9 +544,9 @@ C=`SELECT * FROM (<sql>) SL_D1_WRAP WHERE 1=0`、D=`setMaxRows(1)` + 执行原 S
 |---|---|---|
 | R1 `align` 按位置对齐 | **E10** | **成立**（缺口真实存在）；但「整列错位」的触发场景未构造出来 —— `SELECT *` 保证驱动列序与 DDL 列序一致，列为待验证 |
 | R2 两套表名 LIKE→正则 | **并入 E6** | **重复**：E6 已登记同一处（第 72 行未 `Pattern.quote`），本次仅补充 `user_info` 下划线语义与「下推/本地不是同一批表」两条后果 |
-| R3 下推黑白名单相反 | **B14**（新） | **部分成立**：策略相反、Kingbase 被放行为实证；Kingbase 上的实际后果未验证 → 标存疑 |
+| R3 下推黑白名单相反 | **B14**（新） | **部分成立**：策略相反、Kingbase 被放行为实证；Kingbase 上的实际后果未验证 → 标存疑。**2026-11-29 更新**：KingbaseES 实机验证 `includeTables` 下推正常，非缺陷归档；策略不统一本身仍由 E8 收敛 |
 | R4 DB2/达梦视图大写 | **B15**（新） | **成立**（推断级）；顺带核实 **Oracle 同病**（`OracleDialect:42-43`），清单只提了两个方言 |
-| R5 Oracle BOOLEAN 绑定类型码 | **C10**（新） | **部分成立**：结构缺口（`DatabaseTypeMapping` 无法表达 DDL 与绑定分离）确实存在；但「23ai 前不保证」与 C6 实测（Oracle 接受 16）不冲突也不互证，标存疑 |
+| R5 Oracle BOOLEAN 绑定类型码 | **C10**（新） | **部分成立**：结构缺口（`DatabaseTypeMapping` 无法表达 DDL 与绑定分离）确实存在；但「23ai 前不保证」与 C6 实测（Oracle 接受 16）不冲突也不互证，标存疑。**2026-11-30 更新**：ojdbc8 19.33 实机复现 `setNull(16)` 报 ORA-17004（`setBoolean` 正常），验证成立并按 `nullBindAs(INTEGER)` 修复归档 |
 | R6 `coerce` 静默有损 | **C11**（新）+ C9 遗留 | **部分成立（其中 DATE 部分与 C9 重复）**：`DATE` 截断已在 C9「遗留取舍」登记；`BigDecimal→Double` **不算缺陷**（FLOAT64 列本身就是双精度），真正成立的是「收敛过程无日志」 |
 | R7 依赖 `Integer.MIN_VALUE` | **并入 E9** | **成立**（低危）：同一类的「SchemaCrawler 内部约定耦合」，并入 E9 的拆分类条目，不单列 |
 | D1 方言能力三处分裂 | **E8**（新） | **成立** |

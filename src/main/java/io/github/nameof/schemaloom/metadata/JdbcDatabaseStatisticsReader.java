@@ -33,22 +33,24 @@ final class JdbcDatabaseStatisticsReader {
     }
 
     TableStatistics table(QualifiedTableName name) {
+        // kingbase 必须先于 gbase 判断：产品名 KingbaseES 含子串 gbase（kin-gbase-e），
+        if (StrUtil.containsIgnoreCase(product, "postgresql") || StrUtil.containsIgnoreCase(product, "kingbase")) return postgresqlTable(name);
         // GBase 8a 的 INFORMATION_SCHEMA 与 MySQL 兼容（TABLE_TYPE 同样取 BASE TABLE），统计查询可直接复用
         if (StrUtil.containsAnyIgnoreCase(product, "mysql", "mariadb", "gbase")) return mysqlTable(name);
         if (StrUtil.containsIgnoreCase(product, "oracle")) return oracleTable(name);
         if (StrUtil.containsIgnoreCase(product, "sql server") || StrUtil.containsIgnoreCase(product, "sqlserver")) return sqlServerTable(name);
-        if (StrUtil.containsIgnoreCase(product, "postgresql") || StrUtil.containsIgnoreCase(product, "kingbase")) return postgresqlTable(name);
         if (StrUtil.containsIgnoreCase(product, "db2")) return db2Table(name);
         if (StrUtil.containsIgnoreCase(product, "dm")) return dmTable(name);
         throw unsupported();
     }
 
     SchemaStatistics schema(SchemaInfo name) {
+        // 同 table()：kingbase 必须先于 gbase 判断（产品名 KingbaseES 含子串 gbase）
+        if (StrUtil.containsIgnoreCase(product, "postgresql") || StrUtil.containsIgnoreCase(product, "kingbase")) return postgresqlSchema(name);
         // 同上：GBase 8a 复用 MySQL 的 schema 级统计查询
         if (StrUtil.containsAnyIgnoreCase(product, "mysql", "mariadb", "gbase")) return mysqlSchema(name);
         if (StrUtil.containsIgnoreCase(product, "oracle")) return oracleSchema(name);
         if (StrUtil.containsIgnoreCase(product, "sql server") || StrUtil.containsIgnoreCase(product, "sqlserver")) return sqlServerSchema(name);
-        if (StrUtil.containsIgnoreCase(product, "postgresql") || StrUtil.containsIgnoreCase(product, "kingbase")) return postgresqlSchema(name);
         if (StrUtil.containsIgnoreCase(product, "db2")) return db2Schema(name);
         if (StrUtil.containsIgnoreCase(product, "dm")) return dmSchema(name);
         throw unsupported();

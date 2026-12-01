@@ -58,10 +58,32 @@ public TableInfo getTable(ConnectionProvider provider, QualifiedTableName name) 
 | 5 | 引用字符 | MySQL 家族反引号，其余双引号 |
 | 6 | 字符串转义 | MySQL 家族反斜杠是转义符，其余不是 |
 | 7 | schema 下推 | 仅 SQL Server / DM / DB2 可用（Oracle 一旦启用 `includeSchemas` 返回 0 张表） |
-| 8 | 表名下推 | Oracle 不可用（插件把正则当表名模式查系统表）——**与 #7 是相反的白/黑名单策略** |
+| 8 | 表名下推 | Oracle 不可用（插件把正则当表名模式查系统表）——**与 #7 是相反的白/黑名单策略**；KingbaseES 实测可用（见 1.5） |
 | 9 | SchemaCrawler 兼容插件 | PG → `postgresql`；DB2 → `db2`；Kingbase → `postgresql` |
 | 10 | 生成列来源 | MySQL 家族 / PG / Kingbase / SQL Server / DB2 各一套系统表查询；Oracle / DM 不查 |
 | 11 | 统计查询族 | MySQL 家族（GBASE 复用）/ Oracle / SQL Server / PG+Kingbase / DB2 / DM 共 6 族 |
+
+### 1.5 实测证据补充（B14 验证，2026-11-29）
+
+来源：`KingbaseB14ProbeIntegrationTest`（KingbaseES 本地容器 `V009R001C010`，kingbase8-8.6.0 驱动），为未来
+`profile.pushdown()` 填值提供输入，同时登记能力表设计时需要考虑的两个新事实：
+
+- **表名下推在 KingbaseES 上两路全通**：`includeTables=^.*user_info.*$` 在通用 JDBC 旁路
+  （`SC_WITHOUT_DATABASE_PLUGIN=postgresql`，项目实际路径）与不旁路（SchemaCrawler 插件路径）下
+  都精确命中 `user_info`；`listTables` 的 `%` / `S%` / 精确表名 / `%USER%` 四种模式结果全部正确
+  （大小写不敏感），`getTable` 精确路径命中。KingbaseES 无 Oracle 类「模式被误解析」缺陷，
+  能力表可按「表名下推 = 放行」登记。
+- **public schema 内置系统视图会被通用枚举带出**：`%` / `S%` 模式额外返回
+  `sys_stat_statements` / `sys_stat_statements_all`（KingbaseES 在 public 下自带的扩展视图，
+  与 B12 记录的 PG/SQL Server「sys / INFORMATION_SCHEMA 被枚举」同族）。能力表若引入
+  「连接级默认命名空间内的系统对象名单」维度，Kingbase 需登记这两个名字；当前靠下游精确匹配兜住。
+- **schema 下推对 KingbaseES 仍未实测**（现状白名单不放行，依据是 `MetadataQuery` 注释记录的
+  「schema 模式匹配不兼容」，属推断）。能力表重构开工时列为待测项：KingbaseES V9 容器上跑
+  `includeSchemas=public` 是否像 Oracle 一样返回 0 张表。
+- **产品名子串匹配的第三个实锤（B16，2026-11-29）**：`JdbcDatabaseStatisticsReader` 按子串选统计查询族，
+  `kingbase` 含子串 `gbase`（kin-gbase-e）被误判为 GBase、走 MySQL 系查询必挂——能力表的
+  `resolve(productName)` 兜底实现必须用**词边界或精确前缀**匹配，且「Kingbase」要排在「GBase」之前；
+  彻底解法仍按主线 A：内置 provider 走 `DatabaseType` 枚举，零字符串比较。
 
 ---
 
@@ -256,7 +278,9 @@ JdbcQuerySource(ConnectionProvider provider, String sql, List<Object> params,
 
 ### 主线 D：类型映射补「绑定」维度
 
-`DatabaseTypeMapping` 现在只有 `supported` + `ddlTypeResolver` + `degradesTo`（`DatabaseTypeMapping.java:15-23`），**无法表达**"DDL 用 `NUMBER(1)`、绑定时 `setNull` 要用 `NUMERIC`"这种分裂。
+`DatabaseTypeMapping` 原先只有 `supported` + `ddlTypeResolver` + `degradesTo`，**无法表达**"DDL 用 `NUMBER(1)`、绑定时 `setNull` 要用 `NUMERIC`"这种分裂。
+
+> **2026-11-30 进展（C10）**：该分裂已在 Oracle BOOLEAN 上实机复现（ojdbc8 19.33 对 `setNull(16)` 报 ORA-17004，`setBoolean` 正常），并以最小形态修复——`DatabaseTypeMapping.nullBindAs(int)` 覆盖 null 绑定类型码（即下文 `Binding.nullType` 的「换 null 类型码」形态），Oracle BOOLEAN 声明 `.nullBindAs(Types.INTEGER)`，`nullSqlType()` 优先读覆盖值。本主线的完整 `Binding` 抽象（无损换值类型、`degradeValue` 改名 `adapt` 等）仍留待重构统一收敛，届时 `nullBindAs` 应并入 `Binding` 而非继续并列。
 
 ```java
 /** 绑定侧能力；与 DDL 侧分开，因为同一个列在两侧的正确取值可能不同。 */
