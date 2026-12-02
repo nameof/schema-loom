@@ -19,14 +19,21 @@ SchemaLoom 不依赖 Spring Boot、Web 容器或任务调度框架，适合命�
 - [Quickstart：文件到数据库](#quickstart文件到数据库)
 - [Quickstart：数据库到文件](#quickstart数据库到文件)
 - [转换、映射与错误处理](#转换映射与错误处理)
+- [EtlTask API 参考](#etltask-api-参考)
 - [数据库元数据](#数据库元数据)
 - [JDBC 驱动接入](#jdbc-驱动接入)
 - [并发执行与取消](#并发执行与取消)
 - [扩展接入](#扩展接入)
+- [数据类型归一化](#数据类型归一化)
 - [测试](#测试)
+- [性能测试](#性能测试)
 - [功能规划](#功能规划)
 - [安全边界](#安全边界)
 - [贡献与许可](#贡献与许可)
+- [关于catalog/schema](#关于catalogschema)
+- [核心功能&BUG TODO](#核心功能bug-todo)
+- [优化TODO](#优化todo)
+- [低优先级TODO](#低优先级todo)
 
 ## 特性
 
@@ -176,6 +183,8 @@ Source source = new JdbcTableSource(database, "source_table");
 Target target = new JdbcTableTarget(database, "target_table");
 ```
 
+`DatabaseConnectionInfo` 提供三个重载：6 参数（类型、主机、端口、库名、账号、密码）、8 参数（再指定 `driverId` 与 JDBC `Properties`，catalog 和 schema 为 null）和 10 参数（显式指定 catalog 与 schema）。三者都合法；PostgreSQL 与 KingbaseES 在 10 参数构造器中未指定 schema 时会回退到 `public`。
+
 需要连接池、测试替身或自定义连接生命周期时，仍可使用 `ConnectionProvider` 和 `QualifiedTableName` 构造器。
 
 ```java
@@ -214,6 +223,33 @@ List<DataRecord> sample = tableSource.preview(200);    // 上限为 MAX_PREVIEW_
 ```
 
 预览结果不保证稳定顺序；为避免读取 BLOB/BINARY 大字段，二进制列在预览结果中保留但值为 `null`。`read(BatchConsumer)` 仍然读取全表，`count()` 仍然返回全表总行数。预览限制通过 JDBC `setMaxRows` 执行，不提供分页或排序语义。
+
+### 连接可用性测试
+
+连接测试应同时验证 JDBC 连接和元数据读取，避免只验证“连接对象创建成功”而忽略权限或 Schema 配置问题：
+
+```java
+JdbcDriverLoader loader = new JdbcDriverLoader();
+ConnectionProvider provider = null;
+try {
+    provider = loader.connect(config);
+
+    boolean valid = provider.getConnection().isValid(3);
+    if (!valid) {
+        throw new IllegalStateException("数据库连接不可用");
+    }
+
+    DatabaseInfo info = new DatabaseMetadataService().getDatabaseInfo(provider);
+    System.out.println(info.getProductName() + " " + info.getProductVersion());
+} finally {
+    if (provider != null) provider.close();
+    loader.close();
+}
+```
+
+`isValid(3)` 的参数单位为秒；如果目标驱动不支持该方法，可直接调用 `getDatabaseInfo(provider)` 作为连接和元数据权限的综合测试。测试失败时检查数据库地址、端口、账号权限、驱动描述文件和默认 Catalog/Schema。
+
+`ConnectionProvider` 持有一个 JDBC 连接，不是连接池；使用完毕后先关闭 `provider`，最后关闭 `loader`。内部执行适配层只借用该连接，不拥有连接生命周期。连接关闭失败会抛出 `SchemaLoomException`，在连接仍未关闭时保留 Provider 引用以便再次关闭；存在活动连接时禁止提前关闭 Loader。
 
 ### VIEW 支持与任务方式
 
@@ -348,6 +384,8 @@ EtlResult result = EtlTask.builder()
     .run();
 ```
 
+映射列表为空时保留全部源字段及原顺序；提供映射后，映射列表决定目标字段集合和顺序。映射目标字段不能重复，源字段必须存在，否则构建或运行阶段抛出异常。
+
 策略选择建议：
 
 | 策略 | 行为 | 适用场景 |
@@ -357,6 +395,67 @@ EtlResult result = EtlTask.builder()
 | `ISOLATE_AND_CONTINUE` | 批量写入失败后逐行定位并继续 | 尽量处理有效数据并收集坏行 |
 
 始终检查 `EtlResult.getStatus()`，不要只根据 `getWritten()` 判断任务成功。
+
+## EtlTask API 参考
+
+`EtlTask` 是执行批量读取、转换、映射和写入的入口。本章只列出快速开始示例中未展开的公开细节；提交与换表语义见「特性 / 可控的失败策略」和「VIEW 支持与任务方式」。
+
+### Builder 参数与默认值
+
+`EtlTask.builder()` 必须设置 `source` 和 `target`，其他参数均有默认值：
+
+| Builder 方法 | 默认值 | 作用 |
+| --- | --- | --- |
+| `source(Source)` | 无 | 数据来源，必填 |
+| `target(Target)` | 无 | 写入目标，必填 |
+| `transformer(Transformer)` | `null` | 保留、修改或丢弃记录 |
+| `mappings(List<FieldMapping>)` | 空列表 | 选择、重命名和调整字段顺序 |
+| `errorPolicy(ErrorPolicy)` | `ISOLATE_AND_CONTINUE` | 转换或写入失败处理策略 |
+| `targetMode(TargetMode)` | `APPEND` | 目标表追加或替换 |
+| `context(Object)` | `null` | 传给监听器的上下文对象 |
+| `listener(EtlTaskListener)` | `null` | 生命周期回调 |
+| `listenerErrorHandler(ListenerErrorHandler)` | `null` | 监听器异常处理 |
+
+不显式设置时 `errorPolicy` 为逐行隔离、`targetMode` 为追加；生产代码建议显式声明两者。最小构建示例见「Quickstart：数据库到数据库」。
+
+### JDBC 大字段策略
+
+大字段策略只配置在 JDBC Source，`Target` 和 `EtlTask` 无需判断数据库大字段类型。默认跳过标准二进制类型（BLOB、VARBINARY、LONGVARBINARY、BINARY），而 CLOB、TEXT、LONGTEXT 默认复制；被跳过字段仍保留在 Schema 中，读取值为 `null`，目标表也保留该列。
+
+不需要迁移超长数据时，可使用 `LargeFieldPolicy.skipAllLargeFields()` 跳过标准二进制类型和长文本类型，普通短文本仍会复制。
+
+```java
+LargeFieldPolicy policy = LargeFieldPolicy.builder()
+    .typeName("LONGTEXT", LargeFieldPolicy.Action.SKIP)
+    .field("attachment", LargeFieldPolicy.Action.SKIP)
+    .maxTextChars(1024 * 1024)
+    .maxBinaryBytes(8L * 1024 * 1024)
+    .build();
+
+JdbcTableSource source = new JdbcTableSource(config, "source_table", loader, 1000, policy);
+```
+
+字段规则优先于原生类型规则，再优先于 JDBC 类型规则。超过文本或二进制阈值的值会写为 `null`，并记入读取统计；两个阈值默认未设置，未设置时不按阈值置空。策略可能产生 `null` 的字段会作为可空字段传给目标；若追加目标的对应列为 `NOT NULL`，准备阶段会失败。当前支持 `COPY`、`SKIP`；流式复制（`STREAM`）需要保持 ResultSet 与目标绑定的同一生命周期，尚未开放。当前覆盖范围与遗留工作见 [`doc/LARGE_FIELD_PROCESSING_STATUS.md`](doc/LARGE_FIELD_PROCESSING_STATUS.md)。
+
+### 结果与错误
+
+`EtlResult` 主要字段如下：
+
+| 字段 | 含义 |
+| --- | --- |
+| `getStatus()` | `SUCCESS`、`PARTIAL`、`FAILED`、`CANCELLED` |
+| `getRead()` | 已读取记录数 |
+| `getTransformed()` | 转换并进入写入流程的记录数 |
+| `getFiltered()` | 被 Transformer 丢弃的记录数 |
+| `getWritten()` | 成功写入记录数 |
+| `getFailed()` | 失败记录数 |
+| `getElapsedMillis()` | 执行耗时 |
+| `getErrors()` | 最多 100 条错误摘要 |
+| `getReadStatistics()` | 读取行数、读取阶段跳过行数和按字段跳过计数 |
+| `getWriteStatistics()` | 写入行数、写入阶段跳过行数、失败行数和按字段跳过计数 |
+| `getTotalSkippedRows()` | 读取与写入阶段明确跳过整行的总数，不含仅置空字段 |
+
+状态判断必须使用 `getStatus()`，不能只根据 `getWritten()` 判断成功。`EtlError` 提供错误行号、阶段、异常类型和消息；消息会截断到 500 个字符，并对常见密码参数做脱敏。三种错误策略及与 `REPLACE` 组合的行为见「特性 / 可控的失败策略」和「转换、映射与错误处理」。
 
 ## 数据库元数据
 
@@ -370,7 +469,26 @@ System.out.println(table.getColumns());
 System.out.println(table.getPrimaryKey());
 ```
 
-可用操作包括 `getDatabaseInfo`、`listCatalogs`、`listSchemas`、`listTables` 和 `getTable`。SchemaLoom 将底层 SchemaCrawler 类型映射为自己的 DTO，业务代码无需直接依赖其模型。
+主要方法如下：
+
+| 方法 | 返回值 | 说明 |
+| --- | --- | --- |
+| `getDatabaseInfo(provider)` | `DatabaseInfo` | 数据库产品、版本、驱动和 JDBC URL |
+| `listCatalogs(provider)` | `List<CatalogInfo>` | 列出 Catalog |
+| `listSchemas(provider)` | `List<SchemaInfo>` | 列出当前连接可见的 Schema，结果同时包含 Catalog |
+| `listSchemas(provider, query)` | `List<SchemaInfo>` | 按 Catalog、Schema 限定采集范围后列出 Schema |
+| `listTables(provider, query)` | `List<TableInfo>` | 按 Catalog、Schema、表名模式筛选表和视图 |
+| `getTable(provider, name)` | `TableInfo` | 获取单个表或视图，不存在时抛 `SchemaLoomException` |
+| `getTableStatistics(provider, name)` | `TableStatistics` | 读取单表系统统计，不执行 `COUNT(*)` |
+| `getSchemaStatistics(provider, schema)` | `SchemaStatistics` | 读取 Schema 普通表聚合统计 |
+
+SchemaLoom 将底层 SchemaCrawler 类型映射为自己的 DTO，业务代码无需直接依赖其模型。元数据读取失败会包装为 `SchemaLoomException`。
+
+`MetadataQuery` 的表名模式默认是 `%`；当前实现按大小写不敏感方式匹配，并将 `%` 视为任意字符、`_` 视为单个字符。`TableInfo` 还提供 `getPrimaryKey()`、`getForeignKeys()`、`getIndexes()`、`getConstraints()`、`getRemarks()` 和 `isView()` 等结构信息。
+
+字段模型分为两层：`FieldSchema` 表示跨数据源通用的字段信息；`ColumnInfo` 表示数据库列，并额外包含原生类型名、标准 JDBC 类型号、注释、默认值、自增和生成列信息。`LogicalType` 只表示跨库数据语义，不能反推出源列的 JDBC 类型。`TableInfo` 只保存 `ColumnInfo`，其 `toRecordSchema()` 从列定义派生出不含数据库约束的 `RecordSchema`；主键、索引、外键和约束只保留在 `TableInfo` 中。非数据库数据源只需提供 `RecordSchema`。
+
+统计 API 使用数据库系统目录，行数可能是近似值或依赖最近一次统计；长度单位为字节，Schema 的总数据长度不包含索引。统计字段缺失时返回 `0`，原因可能是真实值为零、统计尚未收集、存储引擎不提供或当前账号没有对应系统视图权限。
 
 ## JDBC 驱动接入
 
@@ -457,7 +575,21 @@ try (LocalTaskExecutor executor = new LocalTaskExecutor(4, 100)) {
 }
 ```
 
-调用 `Future.cancel(true)` 后，任务会在批次边界检查中断并返回 `CANCELLED`。队列满时会抛出明确的拒绝异常。调度、重试、超时和任务持久化由宿主应用负责。
+需要感知进度时可注册 `EtlTaskListener`。监听器回调在任务线程同步执行：
+
+```java
+EtlTask task = EtlTask.builder()
+    .source(source)
+    .target(target)
+    .listener(new EtlTaskListener() {
+        public void onProgress(Object context, EtlProgress progress) {
+            System.out.println(progress.getRead() + "/" + progress.getTotal());
+        }
+    })
+    .build();
+```
+
+调用 `Future.cancel(true)` 后，任务会在批次边界检查中断并返回 `CANCELLED`。队列满时会抛出明确的拒绝异常。调度、重试、超时和任务持久化由宿主应用负责。任务结束时会关闭 `Source` 和 `Target`；使用 `JdbcTableSource` / `JdbcTableTarget` 时不要再关闭它们内部的连接。
 
 ## 扩展接入
 
@@ -518,6 +650,15 @@ CSV 文本 / XLSX 单元格 / JDBC 类型化参数
 新 Source 负责读取外部原始值，并按字段调用 `LogicalTypeCatalog.get(field.getLogicalType())` 解码后再创建 `DataRecord`。新 Target 只读取 `DataRecord` 的标准值，按字段调用 Catalog 编码，并在 `prepare` 阶段声明或检查不支持的逻辑类型。Source/Target 不应各自维护 `LogicalType` 的 `switch` 或重复实现类型转换。
 
 ## 测试
+
+建议的调用测试清单：
+
+1. 元数据：验证数据库信息、Catalog/Schema 列表、表模式筛选、单表列和主键读取。
+2. ETL 成功：验证 `SUCCESS`、读取数、写入数和目标结构。
+3. 字段映射：验证重命名、字段选择、顺序变化和主键映射。
+4. 异常策略：分别验证三种 `ErrorPolicy` 及 `PARTIAL`/`FAILED` 状态。
+5. 资源释放：验证正常结束、异常结束和取消后连接均已释放。
+6. 安全：连接参数从环境变量或密钥管理系统注入，不在日志输出密码。
 
 运行默认单元测试：
 
@@ -721,7 +862,7 @@ mvn -Pperformance test
 4. 增强 Schema 演进、默认值、identity、注释、索引、外键和检查约束的复制能力。
 5. 发布稳定版本和版本化 API 文档，并评估 Java 17、SchemaCrawler 17 与 Spring JDBC 6 的升级。
 
-详细的当前实施记录见 [`plan.md`](plan.md)，Java 17 升级说明见 [`MIGRATING_TO_JAVA_17.md`](doc/MIGRATING_TO_JAVA_17.md)。
+Java 17 升级说明见 [`MIGRATING_TO_JAVA_17.md`](doc/MIGRATING_TO_JAVA_17.md)。
 
 ## 安全边界
 
@@ -730,6 +871,7 @@ mvn -Pperformance test
 - 表名、Schema 名和驱动目录属于配置边界，应在进入任务前完成白名单校验。
 - 错误消息会做有限脱敏，但集成方仍应审查日志与异常上报链路。
 - 使用 `JdbcDriverLoader` 时，只加载经过审计、来源可信的驱动 JAR。
+- 同一个 `ConnectionProvider` 不应被多个并发任务共享，除非调用方自行保证所有 JDBC 操作串行化。
 
 ## 贡献与许可
 
@@ -761,16 +903,14 @@ mvn -Pperformance test
 - 资源配额：连接、内存、线程、文件限制
 - CsvSource/CsvTarget 支持多行引号字段:CsvSource.read() 使用 r.readLine() 逐行读取，parse() 也只处理单行。当 CSV 字段包含换行符（如 "line1\nline2"），会导致解析错乱。同时 CsvTarget.escape() 不检测字段值中的换行符，也不会用引号包裹，导致写出的 CSV 不可被标准解析器读取。
 - 支持指定数据库编码、内容编码
-- 大字段深入：已支持仅 BLOB 默认跳过、CLOB/TEXT/LONGTEXT 默认复制、按字段或类型跳过，以及通过
-  `LargeFieldPolicy.skipAllLargeFields()` 跳过标准二进制和长文本类型；
-  - 未完成工作例如STREAM，参考doc/LARGE_FIELD_PROCESSING_STATUS.md
+- 大字段深入：公开 API 见「EtlTask API 参考 / JDBC 大字段策略」（默认跳过标准二进制类型 BLOB、VARBINARY、LONGVARBINARY、BINARY）；未完成工作例如 STREAM，参考 [`doc/LARGE_FIELD_PROCESSING_STATUS.md`](doc/LARGE_FIELD_PROCESSING_STATUS.md)。
 
 ## 低优先级TODO
 - 数据冲突处理：目标表已存在主键冲突的数据时，可选策略：忽略（ISOLATE_AND_CONTINUE已支持）、失败（FAIL_FAST已支持）、更新/覆盖（TODO）
 - JDBC Source：指定部分字段、参数化WHERE过滤条件配置（包含增量ETL功能）
 - 异库/跨数据库类型的视图定义迁移
 - MYSQL 字段注释迁移
-- 外键迁移：doc/FOREIGN_KEY_MIGRATION.md
+- 外键迁移：doc/FOREIGN_KEY_MIGRATION_PLAN.md
 - 方言适配特殊类型的索引迁移：FULLTEXT、位图、函数索引等等
 - 临时表/分区表/存储过程/函数/触发器/sequence，明确短期不支持
 - XLS流式读取
