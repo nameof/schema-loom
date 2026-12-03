@@ -37,6 +37,8 @@ public final class JdbcTableSource implements Source, ReadStatisticsProvider {
     private volatile ConnectionProvider provider;
     private volatile JdbcExecutionAdapter execution;
     private volatile boolean closed;
+    // 有损收敛是列级属性，同一字段只告警一次，避免逐行刷屏。
+    private final Set<String> lossyWarned = Collections.synchronizedSet(new HashSet<String>());
 
     /**
      * 不传JdbcDriverLoader，默认方式创建ConnectionProvider
@@ -166,11 +168,11 @@ public final class JdbcTableSource implements Source, ReadStatisticsProvider {
     /** 读取委托批次，并将记录绑定到表 Schema 后再交给调用方。 */
     public void read(BatchConsumer c) {
         final RecordSchema schema = ensureSchema();
+        checkColumns(schema, delegate.schema().getSchema());
         log.debug("JDBC 表读取开始 runId={} table={} fetchSize={}", LoggingSupport.currentRunId(), table.getTable(), fetchSize);
         delegate.read(batch -> {
             List<DataRecord> records = new ArrayList<DataRecord>(batch.size());
-            // 委托使用查询 Schema；这里换回表元数据生成的正式 Schema，保持引用一致性。
-            // 委托返回的记录可能携带不同的 Schema，这里统一替换为表的正式 Schema。
+            // 委托记录携带的是查询 Schema，统一换成表元数据的正式 Schema 后交出去。
             for (DataRecord record : batch.getRecords()) {
                 records.add(align(schema, record));
             }
@@ -184,6 +186,7 @@ public final class JdbcTableSource implements Source, ReadStatisticsProvider {
         if (maxRows < 1 || maxRows > MAX_PREVIEW_ROWS)
             throw new IllegalArgumentException("preview rows must be between 1 and " + MAX_PREVIEW_ROWS);
         final RecordSchema schema = ensureSchema();
+        checkColumns(schema, delegate.schema().getSchema());
         List<DataRecord> records = new ArrayList<DataRecord>();
         for (DataRecord record : delegate.readRows(maxRows))
             records.add(align(schema, record));
@@ -191,21 +194,48 @@ public final class JdbcTableSource implements Source, ReadStatisticsProvider {
     }
 
     /**
-     * 把委托记录的取值收敛到表元数据生成的 Schema。
+     * 按位置把查询结果的取值收敛到表元数据 Schema。
      * <p>
-     * 委托 Schema 来自驱动的 {@code ResultSetMetaData}，与 SchemaCrawler 的表元数据可能不一致：
-     * Oracle 的 {@code FLOAT} 列在驱动侧是 NUMERIC（值读出来是 BigDecimal），
-     * 在 SchemaCrawler 侧是 FLOAT（逻辑类型 FLOAT64，要求 Double）。
-     * 直接替换 Schema 会因值类型不匹配被 DataRecord 拒绝。
+     * 位置对齐的前提是两侧列布局一致，由读取前的 {@link #checkColumns} 校验：委托 SQL 恒为
+     * {@code SELECT *}，而 SchemaCrawler 的表列按 ordinalPosition 排序，两侧都是 DDL 定义序。
+     * 出现分歧就显式失败，不在这里逐行猜测。
      */
-    private DataRecord align(RecordSchema schema, DataRecord record) {
-        List<FieldSchema> fields = schema.getFields();
-        List<Object> values = new ArrayList<Object>(fields.size());
-        for (int i = 0; i < fields.size(); i++)
-            values.add(i < record.getValues().size()
-                    ? LogicalTypeCatalog.coerce(record.getValues().get(i), fields.get(i).getLogicalType())
-                    : null);
+    DataRecord align(RecordSchema schema, DataRecord record) {
+        List<FieldSchema> targets = schema.getFields();
+        List<Object> values = new ArrayList<Object>(targets.size());
+        for (int i = 0; i < targets.size(); i++) {
+            FieldSchema target = targets.get(i);
+            Object value = record.get(i);
+            if (LogicalTypeCatalog.isLossy(value, target.getLogicalType()))
+                warnLossy(target, value);
+            values.add(LogicalTypeCatalog.coerce(value, target.getLogicalType()));
+        }
         return new DataRecord(schema, values);
+    }
+
+    /**
+     * 校验查询结果列与表元数据列按序一一对应（忽略大小写）。
+     * <p>
+     * 不一致意味着按位置取值会把整列数据写到别的列上，而 {@code DataRecord} 的值校验对此完全无声，
+     * 因此宁可中止读取。列名仅大小写不同是合法的（PG / Oracle 引号标识符），因此只比序列不比唯一性。
+     */
+    static void checkColumns(RecordSchema tableSchema, RecordSchema querySchema) {
+        List<FieldSchema> expected = tableSchema.getFields();
+        List<FieldSchema> actual = querySchema.getFields();
+        if (expected.size() != actual.size())
+            throw new SchemaLoomException("查询结果列数(" + actual.size() + ")与表元数据列数("
+                    + expected.size() + ")不一致，已中止读取");
+        for (int i = 0; i < expected.size(); i++)
+            if (!expected.get(i).getName().equalsIgnoreCase(actual.get(i).getName()))
+                throw new SchemaLoomException("第 " + (i + 1) + " 列不一致：查询结果为 '" + actual.get(i).getName()
+                        + "'，表元数据为 '" + expected.get(i).getName() + "'，列序可能错位，已中止读取");
+    }
+
+    /** 记录有损收敛：同一字段只告警一次，后续行不再重复。 */
+    private void warnLossy(FieldSchema target, Object value) {
+        if (!lossyWarned.add(target.getName())) return;
+        log.warn("JDBC 表读取发生有损收敛 runId={} field={} valueType={} targetType={}",
+                LoggingSupport.currentRunId(), target.getName(), value.getClass().getSimpleName(), target.getLogicalType());
     }
 
     public synchronized void close() {

@@ -61,4 +61,16 @@ public class LogicalTypeCatalogTest {
     public void rejectsMismatchedValueType() {
         LogicalTypeCatalog.validateValue(LogicalType.INT32, "not a number");
     }
+
+    /** 有损判据与收敛行为必须同一出处：只有 LocalDateTime→LocalDate 判定为有损。 */
+    @Test public void reportsOnlyDateTruncationAsLossy() {
+        java.time.LocalDateTime timestamp = java.time.LocalDateTime.of(2026, 1, 5, 13, 20);
+        assertTrue(LogicalTypeCatalog.isLossy(timestamp, LogicalType.DATE));
+        // 数值家族互转（Oracle FLOAT 的 BigDecimal→Double）是 FLOAT64 的正常双精度，不算有损
+        assertFalse(LogicalTypeCatalog.isLossy(new BigDecimal("1.25"), LogicalType.FLOAT64));
+        // 已是目标类型、非时间类型、null 都不算有损
+        assertFalse(LogicalTypeCatalog.isLossy(LocalDate.of(2026, 1, 5), LogicalType.DATE));
+        assertFalse(LogicalTypeCatalog.isLossy(timestamp, LogicalType.TIMESTAMP));
+        assertFalse(LogicalTypeCatalog.isLossy(null, LogicalType.DATE));
+    }
 }

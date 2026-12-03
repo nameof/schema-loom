@@ -34,26 +34,29 @@ public final class LogicalTypeCatalog {
     /**
      * 把驱动返回值收敛到逻辑类型要求的 Java 类型。
      * <p>
-     * 部分驱动不按请求类型转换：Oracle 的 {@code FLOAT} 列底层是 NUMBER，
-     * {@code getObject(i, Double.class)} 仍返回 {@code BigDecimal}；同一列在 SchemaCrawler
-     * 里是 FLOAT(6)、在驱动 {@code ResultSetMetaData} 里是 NUMERIC(2)，
-     * 两套元数据对同一个值给出不同逻辑类型时，需要按目标类型收敛后才能通过校验。
-     * <p>
-     * 时间类型同理：Oracle 的 {@code DATE} 列在 SchemaCrawler 里是 DATE（要求 {@code LocalDate}），
-     * 驱动的 {@code ResultSetMetaData} 却把它报成 TIMESTAMP（读出 {@code LocalDateTime}）。
-     * 不收敛会让预览与 ETL 在 {@code DataRecord} 的值校验上直接失败。
+     * 只弥合「驱动侧」与「表元数据侧」对同一列的类型分歧：Oracle 的 {@code FLOAT}（驱动报 NUMERIC、
+     * 读成 {@code BigDecimal}，表元数据是 FLOAT64）与 {@code DATE}（驱动报 TIMESTAMP、读成
+     * {@code LocalDateTime}，表元数据是 DATE）。输入必是驱动侧逻辑类型的 {@code javaType}（读取时已由
+     * {@code JdbcValueCodec} 收敛一次），因此只处理数值家族互转与 {@code LocalDateTime→LocalDate}，
+     * 不做通用类型转换——其余组合在真实链路不可达，铺全矩阵只会引入死代码与「垃圾文本静默变 false」。
      */
     public static Object coerce(Object value, LogicalType type) {
         return value == null ? null : coerce(value, get(type).javaType());
     }
 
+    /** 判断本次收敛是否丢失信息（当前仅 {@code LocalDateTime→LocalDate} 截断时分秒），供调用方告警。 */
+    public static boolean isLossy(Object value, LogicalType type) {
+        return value != null && lossy(value, get(type).javaType());
+    }
+
     /** 按目标 Java 类型收敛时间与数值；无法收敛时原样返回，由调用方的校验暴露。 */
     private static Object coerce(Object value, Class<?> expected) {
         if (value == null || expected.isInstance(value)) return value;
-        // 目标逻辑类型是 DATE 而驱动给出带时间的值（Oracle DATE），按目标类型截断时分秒：
-        // 这是有意的取舍 —— 表元数据说这列是 DATE，收敛后至少要能读出来。
-        if (expected == LocalDate.class && value instanceof LocalDateTime) return ((LocalDateTime) value).toLocalDate();
-        if (!(value instanceof Number) || !Number.class.isAssignableFrom(expected)) return value;
+        // 表元数据说这列是 DATE，驱动却给出带时间的值：按目标类型截断时分秒，至少有损地读出来。
+        if (lossy(value, expected))
+            return ((LocalDateTime) value).toLocalDate();
+        if (!(value instanceof Number) || !Number.class.isAssignableFrom(expected))
+            return value;
         Number number = (Number) value;
         if (expected == Double.class) return number.doubleValue();
         if (expected == Float.class) return number.floatValue();
@@ -62,6 +65,11 @@ public final class LogicalTypeCatalog {
         if (expected == Short.class) return number.shortValue();
         if (expected == BigDecimal.class) return new BigDecimal(number.toString());
         return value;
+    }
+
+    /** 有损判据的唯一出处：{@link #coerce} 与 {@link #isLossy} 共用，避免两处条件各自漂移。 */
+    private static boolean lossy(Object value, Class<?> expected) {
+        return expected == LocalDate.class && value instanceof LocalDateTime;
     }
 
     private static Map<LogicalType, LogicalTypeDefinition> createDefinitions() {

@@ -226,6 +226,8 @@ public final class Namespace {
 
 ### 主线 C：权威 Schema 从源头注入 —— 删掉 `align` 与公有 `coerce`
 
+> **2026-12-02 进展（E10 复核，仍未做根治）**：实测推翻了「按名对齐修 E10」的前提——MariaDB 11.4 上 SchemaCrawler 表列按 `ordinalPosition` 排序、与 `SELECT *` 列序恒等，位置错位在本类不可达；而按名对齐在 PostgreSQL 16 的 `("id", "ID")` 两列上会互相覆盖、静默错列，已回退。现态为「读取前一次性 `checkColumns` 列布局校验（列数 + 列名序列，忽略大小写）+ 按位置对齐」，逐行零额外分配；有损判据下沉为 `LogicalTypeCatalog#isLossy`。**本主线根治仍待后续**：权威 Schema 注入（C.2）、消 `align`/公有 `coerce`（C.3）、每行 3 次 `DataRecord` 构造的开销优化均未实施。详见 `ISSUE_TRACKER.md` 第五节。
+
 #### C.1 现状为什么是补丁
 
 `JdbcTableSource` 用自己算出的表元数据 Schema 当"权威"，但读取实际由 `JdbcQuerySource` 完成（`JdbcTableSource.java:105-106`），后者用**驱动的 ResultSetMetaData** 建 Schema。两套 Schema 冲突时靠 `align` 逐字段强转（`:201-209`）：
