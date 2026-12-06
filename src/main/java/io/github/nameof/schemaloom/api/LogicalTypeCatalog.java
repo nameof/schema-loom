@@ -6,12 +6,15 @@ import java.sql.*;
 import java.time.*;
 import java.util.*;
 import java.util.Base64;
+import java.util.regex.Pattern;
 
 /**
  * 全局类型注册表，将每个 {@link LogicalType} 映射到对应的 {@link LogicalTypeDefinition}，提供统一的类型定义查询入口。
  * */
 public final class LogicalTypeCatalog {
     private static final Map<LogicalType, LogicalTypeDefinition> DEFINITIONS = createDefinitions();
+    /** Excel 序列号形态：可带正负号的整数或小数；预编译避免每次取值都重新解析同一个正则。 */
+    private static final Pattern EXCEL_SERIAL = Pattern.compile("[-+]?\\d+(\\.\\d+)?");
 
     private LogicalTypeCatalog() { }
 
@@ -226,7 +229,7 @@ public final class LogicalTypeCatalog {
     private static LocalTime excelTime(Object raw) {
         if (raw instanceof java.util.Date) return excelDate(raw).toLocalTime();
         String text = String.valueOf(raw);
-        if (!text.matches("[-+]?\\d+(\\.\\d+)?")) return LocalTime.parse(text);
+        if (!EXCEL_SERIAL.matcher(text).matches()) return LocalTime.parse(text);
         return DateUtil.getLocalDateTime(Double.parseDouble(text)).toLocalTime();
     }
 
@@ -237,7 +240,7 @@ public final class LogicalTypeCatalog {
         else if (raw instanceof Number) date = DateUtil.getJavaDate(((Number) raw).doubleValue());
         else {
             String text = String.valueOf(raw);
-            if (text.matches("[-+]?\\d+(\\.\\d+)?")) date = DateUtil.getJavaDate(Double.parseDouble(text));
+            if (EXCEL_SERIAL.matcher(text).matches()) date = DateUtil.getJavaDate(Double.parseDouble(text));
             else return LocalDateTime.parse(text);
         }
         return Instant.ofEpochMilli(date.getTime()).atZone(TimeZone.getDefault().toZoneId()).toLocalDateTime();

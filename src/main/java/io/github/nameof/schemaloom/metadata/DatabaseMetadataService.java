@@ -273,15 +273,6 @@ public final class DatabaseMetadataService {
         return Pattern.compile(regex.append(".*$").toString(), Pattern.CASE_INSENSITIVE);
     }
 
-    private String join(List<String> values, String delimiter) {
-        StringBuilder result = new StringBuilder();
-        for (String value : values) {
-            if (result.length() > 0) result.append(delimiter);
-            result.append(value);
-        }
-        return result.toString();
-    }
-
     private DatabaseConnectionSource connectionSource(final ConnectionProvider provider) {
         final Connection connection = (Connection) Proxy.newProxyInstance(getClass().getClassLoader(), new Class<?>[]{Connection.class},
                 new InvocationHandler() {
