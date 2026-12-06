@@ -50,35 +50,40 @@ public final class JdbcTableTarget implements Target, WriteStatisticsProvider {
     private boolean temporaryCreated;
     private long writtenRows;
 
-    JdbcTableTarget(ConnectionProvider p, DatabaseConnectionInfo info, QualifiedTableName table, DatabaseType type) {
-        this(p, info, table, type, MetadataErrorPolicy.IGNORE);
-    }
-
-    JdbcTableTarget(ConnectionProvider p, DatabaseConnectionInfo info, QualifiedTableName table, DatabaseType type, MetadataErrorPolicy policy) {
-        provider = p;
-        connectionInfo = info;
-        this.table = table;
-        this.dialect = new DialectRegistry().get(type);
-        this.metadataErrorPolicy = policy == null ? MetadataErrorPolicy.IGNORE : policy;
-        this.execution = new JdbcExecutionAdapter(p);
-    }
-
     public JdbcTableTarget(DatabaseConnectionInfo info, String table) {
-        this(info, table, null);
+        this(info, table, null, null);
     }
 
     public JdbcTableTarget(DatabaseConnectionInfo info, String table, JdbcDriverLoader loader) {
-        this(openValidated(info, table, loader), info, info.table(table), info.getDatabaseType());
+        this(info, table, loader, null);
     }
 
+    /**
+     * 生产路径的唯一装配点：表名只解析一次、方言只从连接配置取，
+     * 且表名非法在建立连接之前就抛出（不占用驱动与连接资源）。
+     */
     public JdbcTableTarget(DatabaseConnectionInfo info, String table, JdbcDriverLoader loader, MetadataErrorPolicy policy) {
-        this(openValidated(info, table, loader), info, info.table(table), info.getDatabaseType(), policy);
+        if (info == null) throw new IllegalArgumentException("database connection info is required");
+        this.table = info.table(table);
+        this.connectionInfo = info;
+        this.dialect = new DialectRegistry().get(info.getDatabaseType());
+        this.metadataErrorPolicy = policy == null ? MetadataErrorPolicy.IGNORE : policy;
+        this.provider = loader == null ? JdbcConnectionFactory.open(info) : JdbcConnectionFactory.open(info, loader);
+        this.execution = new JdbcExecutionAdapter(provider);
     }
 
-    private static ConnectionProvider openValidated(DatabaseConnectionInfo info, String table, JdbcDriverLoader loader) {
+    /**
+     * 测试注入路径：连接由调用方提供（用于代理、故障注入），方言仍取自连接配置，
+     * 不额外传入数据库类型，避免同一信息出现两个来源。
+     */
+    JdbcTableTarget(ConnectionProvider p, DatabaseConnectionInfo info, QualifiedTableName table, MetadataErrorPolicy policy) {
         if (info == null) throw new IllegalArgumentException("database connection info is required");
-        info.table(table);
-        return loader == null ? JdbcConnectionFactory.open(info) : JdbcConnectionFactory.open(info, loader);
+        this.provider = p;
+        this.connectionInfo = info;
+        this.table = table;
+        this.dialect = new DialectRegistry().get(info.getDatabaseType());
+        this.metadataErrorPolicy = policy == null ? MetadataErrorPolicy.IGNORE : policy;
+        this.execution = new JdbcExecutionAdapter(p);
     }
 
     public List<EtlError> prepare(SchemaDescriptor descriptor, TargetMode mode) {

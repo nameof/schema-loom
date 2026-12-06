@@ -104,8 +104,8 @@ public class JdbcTableTargetContractTest {
         seed.execute("CREATE TABLE orders (old_value VARCHAR(10))");
         seed.execute("INSERT INTO orders VALUES ('keep')");
         seed.close();
-        JdbcTableTarget target = new JdbcTableTarget(provider(failingRename(connection, "_TMP"), connection), null,
-                new QualifiedTableName(null, null, "ORDERS"), DatabaseType.MYSQL);
+        JdbcTableTarget target = new JdbcTableTarget(provider(failingRename(connection, "_TMP"), connection), h2Config("replace_commit_failure"),
+                new QualifiedTableName(null, null, "ORDERS"), null);
         RecordSchema writeSchema = new RecordSchema(Collections.singletonList(new FieldSchema("id", LogicalType.INT32, false, null, null, null)));
         target.prepare(SchemaDescriptor.of(writeSchema), TargetMode.REPLACE);
         target.write(new RecordBatch(writeSchema,
@@ -198,7 +198,7 @@ public class JdbcTableTargetContractTest {
         JdbcTableTarget target = new JdbcTableTarget(new ConnectionProvider() {
             public Connection getConnection() { return bindingFailureConnection; }
             public void close() { try { connection.close(); } catch (SQLException ignored) { } }
-        }, null, new QualifiedTableName(null, null, "ORDERS"), DatabaseType.MYSQL);
+        }, h2Config("runtime_rollback"), new QualifiedTableName(null, null, "ORDERS"), null);
         RecordSchema writeSchema = new RecordSchema(Collections.singletonList(
                 new FieldSchema("id", LogicalType.INT32, false, null, null, null)));
         target.prepare(SchemaDescriptor.of(writeSchema), TargetMode.APPEND);
@@ -287,7 +287,12 @@ public class JdbcTableTargetContractTest {
         return new JdbcTableTarget(new ConnectionProvider() {
             public Connection getConnection() { return connection; }
             public void close() { try { connection.close(); } catch (SQLException ignored) { } }
-        }, null, new QualifiedTableName(null, null, "ORDERS"), DatabaseType.MYSQL);
+        }, h2Config(database), new QualifiedTableName(null, null, "ORDERS"), null);
+    }
+
+    /** 契约测试用连接配置：连接已由调用方注入，这里只提供方言（H2 按 MySQL 模式建库）。 */
+    private static DatabaseConnectionInfo h2Config(String database) {
+        return new DatabaseConnectionInfo(DatabaseType.MYSQL, "localhost", 3306, database, "test", "test");
     }
 
     private SchemaDescriptor schema(FieldSchema... fields) {
