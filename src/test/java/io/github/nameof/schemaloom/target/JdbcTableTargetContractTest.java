@@ -278,6 +278,63 @@ public class JdbcTableTargetContractTest {
         target.prepare(schema(new FieldSchema("id", LogicalType.INT32, false, null, null, null)), TargetMode.APPEND);
     }
 
+    /**
+     * 回归：目标表不存在、但库里存在「表名模式能撞上」的同族表时，不得把目标误判为已存在。
+     * <p>
+     * 表名模式里的 {@code _} 是单个字符通配（README 声明的 LIKE 语义），查 {@code ORDERS} 会同时命中
+     * {@code ORDERS_X}？—— 精确表名本身不含 {@code _}，故这里改用带下划线的目标名
+     * {@code order_info}，并放置 {@code orderXinfo} / {@code order0info} 两个同族表。
+     * 修复前 {@code prepare} 取 {@code listTables(...).get(0)}，会拿到同族表并判定「目标已存在」，
+     * 进而走 {@code validateAppend} 用<b>另一张表</b>的列定义做校验（本例会因列不匹配报错）；
+     * 修复后按精确表名比对，正确判定目标不存在并建表。
+     * </p>
+     */
+    @Test public void ignoresSiblingTablesWhenDecidingTargetExists() throws Exception {
+        final Connection connection = DriverManager.getConnection("jdbc:h2:mem:sibling;MODE=MySQL;DB_CLOSE_DELAY=-1");
+        Statement statement = connection.createStatement();
+        // 同族干扰表：与目标名仅差一个字符，能被 order_info 的 _ 通配命中
+        statement.execute("CREATE TABLE orderXinfo (id INT NOT NULL, only_here VARCHAR(10) NOT NULL)");
+        statement.execute("CREATE TABLE order0info (id INT NOT NULL, other VARCHAR(10) NOT NULL)");
+        statement.close();
+
+        JdbcTableTarget target = new JdbcTableTarget(new ConnectionProvider() {
+            public Connection getConnection() { return connection; }
+            public void close() { try { connection.close(); } catch (SQLException ignored) { } }
+        }, h2Config("sibling"), new QualifiedTableName(null, null, "order_info"), null);
+
+        // 目标 order_info 并不存在；同族表存在但列不兼容。修复前这里会抛「列不匹配」之类的校验异常
+        target.prepare(schema(new FieldSchema("id", LogicalType.INT32, false, null, null, null)), TargetMode.APPEND);
+        target.close();
+
+        Connection after = DriverManager.getConnection("jdbc:h2:mem:sibling;MODE=MySQL;DB_CLOSE_DELAY=-1");
+        // H2 把未加引号的标识符存成大写，count 走 getTables 需按实际名查询
+        assertEquals("目标表应被创建", 1, count(after, "ORDER_INFO"));
+        assertEquals("同族表不应被改动", 1, count(after, "ORDERXINFO"));
+        assertEquals("同族表不应被改动", 1, count(after, "ORDER0INFO"));
+        after.close();
+    }
+
+    /**
+     * 回归：目标表<b>确实存在</b>时仍要正确判定为存在（避免把修复做成「永远认为不存在」而重复建表）。
+     */
+    @Test public void stillDetectsExistingTargetAmongSiblings() throws Exception {
+        final Connection connection = DriverManager.getConnection("jdbc:h2:mem:sibling_exists;MODE=MySQL;DB_CLOSE_DELAY=-1");
+        Statement statement = connection.createStatement();
+        statement.execute("CREATE TABLE orderXinfo (id INT NOT NULL)");
+        statement.execute("CREATE TABLE order_info (id INT NOT NULL)");
+        statement.close();
+
+        JdbcTableTarget target = new JdbcTableTarget(new ConnectionProvider() {
+            public Connection getConnection() { return connection; }
+            public void close() { try { connection.close(); } catch (SQLException ignored) { } }
+        }, h2Config("sibling_exists"), new QualifiedTableName(null, null, "order_info"), null);
+
+        // 目标已存在且列兼容 -> 走 APPEND 校验分支，不重复建表
+        target.prepare(schema(new FieldSchema("id", LogicalType.INT32, false, null, null, null)), TargetMode.APPEND);
+        target.close();
+        connection.close();
+    }
+
     private JdbcTableTarget target(String database, String ddl, String... extra) throws SQLException {
         final Connection connection = DriverManager.getConnection("jdbc:h2:mem:" + database + ";MODE=MySQL;DB_CLOSE_DELAY=-1");
         Statement statement = connection.createStatement();

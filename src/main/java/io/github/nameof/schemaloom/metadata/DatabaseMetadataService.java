@@ -92,9 +92,32 @@ public final class DatabaseMetadataService {
      * 主流程传入 {@code MetadataQuery.fromConnectionInfo} 的结果，以统一命名空间语义。
      */
     public TableInfo getTable(ConnectionProvider provider, MetadataQuery query) {
+        TableInfo table = findTable(provider, query);
+        if (table == null) throw new SchemaLoomException("table not found: " + query.getTablePattern());
+        return table;
+    }
+
+    /**
+     * 按<b>精确表名</b>查找表，不存在时返回 {@code null}（不抛异常）。
+     * <p>
+     * 这是「表是否存在」的<b>唯一</b>判据落点，供「先探测再决定建表 / 报冲突」的路径使用
+     * （{@code JdbcTableTarget#prepare}、{@code JdbcViewMigrator#migrate}）。
+     * </p>
+     * <p>
+     * <b>不要用 {@code listTables(...).get(0)} 或 {@code !listTables(...).isEmpty()} 判存在</b>：
+     * 表名模式里的 {@code _} 是单个字符通配（README 声明的 LIKE 语义），查 {@code user_info}
+     * 会同时命中 {@code userXinfo} / {@code user0info} 等同族表；而 {@code listTables} 的返回顺序
+     * 由驱动与 SchemaCrawler 决定，取首元素可能拿到<b>另一张表</b>。Oracle 23.26 实测：
+     * {@code pattern="user_info"} 返回 {@code [USER0INFO, USER_INFO, USERXINFO]}，
+     * 取首元素得到 {@code USER0INFO} —— APPEND 时 {@code validateAppend} 会拿错表的列定义做兼容性校验，
+     * 且「表已存在」被误判从而跳过建表。
+     * </p>
+     */
+    public TableInfo findTable(ConnectionProvider provider, MetadataQuery query) {
+        if (query == null) throw new IllegalArgumentException("metadata query is required");
         for (TableInfo table : listTables(provider, query))
             if (table.getName().getTable().equalsIgnoreCase(query.getTablePattern())) return table;
-        throw new SchemaLoomException("table not found: " + query.getTablePattern());
+        return null;
     }
 
     /** 读取单表系统统计；不执行 COUNT(*)，行数可能是数据库估算值。 */

@@ -98,8 +98,7 @@ public final class JdbcTableTarget implements Target, WriteStatisticsProvider {
         validateCapabilities(schema);
         try {
             DatabaseMetadataService metadata = new DatabaseMetadataService();
-            List<TableInfo> tables = metadata.listTables(provider, MetadataQuery.fromConnectionInfo(connectionInfo, table));
-            TableInfo existingTable = tables.isEmpty() ? null : tables.get(0);
+            TableInfo existingTable = findExactTable(metadata, table);
             boolean exists = existingTable != null;
             if (exists && existingTable.isView())
                 throw new SchemaLoomException("JDBC table target cannot write to a view: " + table.getTable());
@@ -148,8 +147,20 @@ public final class JdbcTableTarget implements Target, WriteStatisticsProvider {
     }
 
     private boolean exists(QualifiedTableName name) {
-        return !new DatabaseMetadataService().listTables(provider,
-                MetadataQuery.fromConnectionInfo(connectionInfo, name)).isEmpty();
+        return findExactTable(new DatabaseMetadataService(), name) != null;
+    }
+
+    /**
+     * 按<b>精确表名</b>查找目标表，找不到返回 {@code null}。
+     * <p>
+     * 判据统一收敛在 {@link DatabaseMetadataService#findTable}：表名模式里的 {@code _} 是单个字符通配
+     * （README 声明的 LIKE 语义），查 {@code user_info} 会同时命中 {@code userXinfo} 等同族表，
+     * 而返回顺序由驱动决定，取 {@code get(0)} 可能拿到<b>另一张表</b>——会让 {@code validateAppend}
+     * 用错表的列定义校验，并把「表不存在」误判为存在而跳过建表。
+     * </p>
+     */
+    private TableInfo findExactTable(DatabaseMetadataService metadata, QualifiedTableName name) {
+        return metadata.findTable(provider, MetadataQuery.fromConnectionInfo(connectionInfo, name));
     }
 
     private void dropIfPresent(QualifiedTableName name, String stage) {

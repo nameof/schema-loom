@@ -479,12 +479,17 @@ System.out.println(table.getPrimaryKey());
 | `listSchemas(provider, query)` | `List<SchemaInfo>` | 按 Catalog、Schema 限定采集范围后列出 Schema |
 | `listTables(provider, query)` | `List<TableInfo>` | 按 Catalog、Schema、表名模式筛选表和视图 |
 | `getTable(provider, name)` | `TableInfo` | 获取单个表或视图，不存在时抛 `SchemaLoomException` |
+| `findTable(provider, query)` | `TableInfo` 或 `null` | 按精确表名查找，不存在返回 `null`（判存在用这个，不要用 `listTables` 非空） |
 | `getTableStatistics(provider, name)` | `TableStatistics` | 读取单表系统统计，不执行 `COUNT(*)` |
 | `getSchemaStatistics(provider, schema)` | `SchemaStatistics` | 读取 Schema 普通表聚合统计 |
 
 SchemaLoom 将底层 SchemaCrawler 类型映射为自己的 DTO，业务代码无需直接依赖其模型。元数据读取失败会包装为 `SchemaLoomException`。
 
-`MetadataQuery` 的表名模式默认是 `%`；当前实现按大小写不敏感方式匹配，并将 `%` 视为任意字符、`_` 视为单个字符。`TableInfo` 还提供 `getPrimaryKey()`、`getForeignKeys()`、`getIndexes()`、`getConstraints()`、`getRemarks()` 和 `isView()` 等结构信息。
+`MetadataQuery` 的表名模式默认是 `%`；当前实现按大小写不敏感方式匹配，并将 `%` 视为任意字符、`_` 视为单个字符。除这两个通配符外，其余字符**一律按字面量处理**——表名里的 `.` `$` `(` `[` `*` `+` `\` `|` 等正则元字符不会被当作正则语法，因此 `sl$test`、`sl(1`、`a.b` 这类合法表名都能精确命中，既不会抛 `PatternSyntaxException`，也不会误匹配同族表。`TableInfo` 还提供 `getPrimaryKey()`、`getForeignKeys()`、`getIndexes()`、`getConstraints()`、`getRemarks()` 和 `isView()` 等结构信息。
+
+> 匹配范围说明：`listTables` 的本地过滤是**全串匹配**（等价于 SQL `LIKE` 语义），而下推给 SchemaCrawler 的预筛是**子串匹配**。下推必须返回超集（漏掉的表下游无法找回），最终结果由本地全串匹配收紧，因此精确表名查询不会命中 `sl_<表名>` 之类的同族表。
+>
+> 判断「某张表是否存在」请用 `findTable(provider, query)`（精确表名比对，不存在返回 `null`）或 `getTable(...)`（不存在抛异常），**不要用 `listTables(...)` 的结果非空与否**：表名模式里的 `_` 是单字符通配，查 `user_info` 会连带命中 `userXinfo`，而 `listTables` 的返回顺序由驱动决定。
 
 字段模型分为两层：`FieldSchema` 表示跨数据源通用的字段信息；`ColumnInfo` 表示数据库列，并额外包含原生类型名、标准 JDBC 类型号、注释、默认值、自增和生成列信息。`LogicalType` 只表示跨库数据语义，不能反推出源列的 JDBC 类型。`TableInfo` 只保存 `ColumnInfo`，其 `toRecordSchema()` 从列定义派生出不含数据库约束的 `RecordSchema`；主键、索引、外键和约束只保留在 `TableInfo` 中。非数据库数据源只需提供 `RecordSchema`。
 

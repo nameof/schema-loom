@@ -66,7 +66,9 @@ final class JdbcViewMigrator {
             if (!sourceInfo.isView()) throw new SchemaLoomException("source object is not a view: " + sourceView);
 
             DatabaseMetadataService metadata = new DatabaseMetadataService();
-            if (!metadata.listTables(targetProvider, MetadataQuery.fromConnectionInfo(target, targetName)).isEmpty())
+            // 按精确表名判存在：listTables 的表名模式里 _ 是单字符通配，非空判断会把 userXinfo 这类同族表
+            // 当成目标已存在，从而误报「target object already exists」
+            if (metadata.findTable(targetProvider, MetadataQuery.fromConnectionInfo(target, targetName)) != null)
                 throw new SchemaLoomException("target object already exists: " + targetView);
 
             DatabaseDialect dialect = new DialectRegistry().get(source.getDatabaseType());
