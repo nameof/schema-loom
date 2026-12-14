@@ -1,5 +1,6 @@
 package io.github.nameof.schemaloom.metadata;
 
+import cn.hutool.core.util.ReUtil;
 import cn.hutool.core.util.StrUtil;
 import io.github.nameof.schemaloom.api.*;
 import io.github.nameof.schemaloom.driver.ConnectionProvider;
@@ -69,7 +70,7 @@ public final class DatabaseMetadataService {
 
     /** 按 catalog、schema、表名模式匹配读取表元数据，包含列、索引、外键、约束等完整信息。 */
     public List<TableInfo> listTables(ConnectionProvider provider, MetadataQuery query) {
-        Pattern pattern = Pattern.compile(query.getTablePattern().replace("%", ".*").replace("_", "."), Pattern.CASE_INSENSITIVE);
+        Pattern pattern = localPattern(query.getTablePattern());
         List<TableInfo> out = new ArrayList<TableInfo>();
         for (Table table : catalog(provider, query, true).getTables()) {
             Schema schema = table.getSchema();
@@ -126,7 +127,7 @@ public final class DatabaseMetadataService {
                 LimitOptionsBuilder limits = LimitOptionsBuilder.builder();
                 Pattern schemaPattern = schemaPattern(provider, query);
                 if (schemaPattern != null) limits.includeSchemas(schemaPattern);
-                if (loadTables && pushesTableFilter(provider)) limits.includeTables(sqlPattern(query.getTablePattern()));
+                if (loadTables && pushesTableFilter(provider)) limits.includeTables(pushdownPattern(query.getTablePattern()));
                 options = options.withLimitOptions(limits.toOptions());
             }
             if (!loadTables) {
@@ -262,15 +263,75 @@ public final class DatabaseMetadataService {
         return Pattern.compile("(?:^|.*[./])" + Pattern.quote(name) + "(?:[./].*)?$", Pattern.CASE_INSENSITIVE);
     }
 
-    private Pattern sqlPattern(String value) {
-        StringBuilder regex = new StringBuilder("^.*");
-        for (int i = 0; i < value.length(); i++) {
-            char character = value.charAt(i);
-            if (character == '%') regex.append(".*");
-            else if (character == '_') regex.append('.');
-            else regex.append(Pattern.quote(String.valueOf(character)));
+    /**
+     * LIKE 表名模式转正则的<b>唯一</b>转义出处。
+     * <p>
+     * 语义与 README 声明一致：{@code %} 匹配任意长度、{@code _} 匹配单个字符，
+     * 其余字符一律按字面量处理。此前本地过滤路径用
+     * {@code replace("%", ".*").replace("_", ".")} 直接拼正则、不做转义，
+     * 与下推路径的旧 {@code sqlPattern()} 形成两套标准，实测四种后果
+     * （PostgreSQL 16 / Oracle 23.26，均为数据库合法表名）：
+     * <ul>
+     *   <li>{@code sl$test}：{@code $} 是正则串尾锚点，表名里没有串尾 → <b>永远匹配不到</b>，
+     *       静默返回 0 张、{@code getTable} 抛 table not found（假阴性，最难排查）；</li>
+     *   <li>{@code sl(1}、{@code t[1}：括号/方括号未闭合 → 直接
+     *       {@link java.util.regex.PatternSyntaxException}（崩溃）；</li>
+     *   <li>{@code t*}、{@code t+}：量词作用于前一个字符 → 假阴性或异常；</li>
+     *   <li>{@code a.b}：{@code .} 变成「任意单字符」→ 同时命中 {@code axb}（假阳性）。</li>
+     * </ul>
+     * 转义后上述表名均按字面量精确匹配。
+     * </p>
+     * <p>
+     * <b>注意本方法只产出「模式体」，不带首尾锚定</b>：下推与本地过滤需要的锚定方式不同
+     * （见 {@link #pushdownPattern} / {@link #localPattern}），共用模式体、各自加锚，
+     * 避免再次分裂成两套转义实现。
+     * </p>
+     */
+    private String likeToRegex(String like) {
+        StringBuilder regex = new StringBuilder();
+        StringBuilder literal = new StringBuilder();
+        for (int i = 0; i < like.length(); i++) {
+            char character = like.charAt(i);
+            if (character == '%' || character == '_') {
+                appendQuoted(regex, literal);
+                regex.append(character == '%' ? ".*" : ".");
+            } else {
+                // 含 $ ( ) [ ] * + \ . | 等全部进字面段，统一转义
+                literal.append(character);
+            }
         }
-        return Pattern.compile(regex.append(".*$").toString(), Pattern.CASE_INSENSITIVE);
+        appendQuoted(regex, literal);
+        return regex.toString();
+    }
+
+    /** 把累积的字面段整体转义后追加，转义复用 Hutool {@code ReUtil.escape}，不手写字符白名单。 */
+    private void appendQuoted(StringBuilder regex, StringBuilder literal) {
+        if (literal.length() == 0) return;
+        regex.append(ReUtil.escape(literal.toString()));
+        literal.setLength(0);
+    }
+
+    /**
+     * 下推路径的匹配模式：<b>子串匹配</b>（首尾 {@code .*}）。
+     * <p>
+     * 下推是「预筛」，必须返回超集：SchemaCrawler 一旦按此模式漏掉某张表，下游再也捞不回来。
+     * 因此这里刻意比本地过滤宽松，最终结果仍由 {@link #localPattern} 收紧。
+     * </p>
+     */
+    private Pattern pushdownPattern(String value) {
+        return Pattern.compile("^.*" + likeToRegex(value) + ".*$", Pattern.CASE_INSENSITIVE);
+    }
+
+    /**
+     * 本地过滤路径的匹配模式：<b>全串匹配</b>，与 LIKE 语义严格一致。
+     * <p>
+     * 供 {@link #listTables} 使用。历史上这里与下推共用过「子串语义」的设想已被实测否决：
+     * 改成子串会让精确表名查询命中 {@code sl_user_info} / {@code user_info_old} 等同族表，
+     * 而 {@code JdbcTableTarget#prepare()} 取的是 {@code tables.get(0)}，会直接拿错表。
+     * </p>
+     */
+    private Pattern localPattern(String value) {
+        return Pattern.compile(likeToRegex(value), Pattern.CASE_INSENSITIVE);
     }
 
     private DatabaseConnectionSource connectionSource(final ConnectionProvider provider) {

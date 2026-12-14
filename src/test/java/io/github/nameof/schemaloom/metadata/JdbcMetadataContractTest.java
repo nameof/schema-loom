@@ -84,6 +84,78 @@ public class JdbcMetadataContractTest {
         connection.close();
     }
 
+    /**
+     * E6 回归：表名模式里的正则元字符必须按字面量处理，只保留 {@code %} / {@code _} 的 LIKE 语义。
+     * <p>
+     * 修复前 {@code listTables} 用 {@code replace("%", ".*").replace("_", ".")} 直接拼正则，实测四类后果：
+     * {@code $} 表名永远匹配不到（假阴性）、{@code (} 未闭合抛 PatternSyntaxException（崩溃）、
+     * {@code .} 变成任意字符误命中同族表（假阳性）。此处逐条锁定。
+     * </p>
+     */
+    @Test public void matchesTableNamesWithRegexMetacharactersLiterally() throws Exception {
+        Connection connection = DriverManager.getConnection("jdbc:h2:mem:likepattern;DB_CLOSE_DELAY=-1");
+        Statement statement = connection.createStatement();
+        // 以下表名在 H2 / PostgreSQL / Oracle 中均为合法标识符（加引号）
+        statement.execute("CREATE TABLE \"sl$test\" (id INT)");
+        statement.execute("CREATE TABLE \"sl(1\" (id INT)");
+        statement.execute("CREATE TABLE \"a.b\" (id INT)");
+        statement.execute("CREATE TABLE \"axb\" (id INT)");
+        statement.close();
+
+        DatabaseMetadataService service = new DatabaseMetadataService();
+        ConnectionProvider provider = provider(connection);
+
+        // ① $ 是正则串尾锚点：修复前恒不匹配 → 静默返回 0 张
+        assertEquals(Collections.singletonList("sl$test"), names(service, provider, "sl$test"));
+        // ② 未闭合括号：修复前抛 PatternSyntaxException
+        assertEquals(Collections.singletonList("sl(1"), names(service, provider, "sl(1"));
+        // ③ . 曾被当成「任意单字符」→ 修复前同时命中 axb
+        assertEquals(Collections.singletonList("a.b"), names(service, provider, "a.b"));
+        // ④ 精确表名走 getTable 也必须命中，而不是抛 table not found
+        assertEquals("sl$test", service.getTable(provider, new QualifiedTableName(null, "PUBLIC", "sl$test")).getName().getTable());
+        connection.close();
+    }
+
+    /**
+     * E6 回归：{@code _} 与 {@code %} 保持 README 声明的 LIKE 语义（{@code _} 单个字符、{@code %} 任意长度），
+     * 且本地过滤是<b>全串匹配</b>——修复时不能为了统一转义而把精确表名查询放宽成子串匹配，
+     * 否则 {@code JdbcTableTarget#prepare()} 取 {@code tables.get(0)} 会拿错表。
+     */
+    @Test public void keepsLikeWildcardsAndFullStringAnchoring() throws Exception {
+        Connection connection = DriverManager.getConnection("jdbc:h2:mem:likewildcard;DB_CLOSE_DELAY=-1");
+        Statement statement = connection.createStatement();
+        statement.execute("CREATE TABLE user_info (id INT)");
+        statement.execute("CREATE TABLE userXinfo (id INT)");
+        statement.execute("CREATE TABLE sl_user_info (id INT)");
+        statement.close();
+
+        DatabaseMetadataService service = new DatabaseMetadataService();
+        ConnectionProvider provider = provider(connection);
+
+        // _ 是单个字符通配：同时命中 user_info 与 userXinfo（这是文档语义，不是缺陷）
+        assertEquals(Arrays.asList("USERXINFO", "USER_INFO"),
+                sorted(names(service, provider, "user_info")));
+        // 全串锚定：sl_user_info 不能被精确表名 user_info 命中（修复前下推/本地语义分裂的根源）
+        assertFalse(names(service, provider, "user_info").contains("SL_USER_INFO"));
+        // % 是任意长度
+        assertEquals(3, names(service, provider, "%").size());
+        assertEquals(Arrays.asList("SL_USER_INFO"), names(service, provider, "sl_%"));
+        connection.close();
+    }
+
+    private List<String> names(DatabaseMetadataService service, ConnectionProvider provider, String pattern) {
+        List<String> out = new ArrayList<String>();
+        for (TableInfo table : service.listTables(provider, new MetadataQuery(null, "PUBLIC", pattern)))
+            out.add(table.getName().getTable());
+        return out;
+    }
+
+    private List<String> sorted(List<String> values) {
+        List<String> copy = new ArrayList<String>(values);
+        Collections.sort(copy);
+        return copy;
+    }
+
     private ConnectionProvider provider(final Connection connection) {
         return new ConnectionProvider() {
             public Connection getConnection() { return connection; }
