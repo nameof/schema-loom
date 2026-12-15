@@ -9,13 +9,17 @@ import io.github.nameof.schemaloom.metadata.IndexInfo;
 import java.util.*;
 
 abstract class AbstractDialect implements DatabaseDialect {
-    protected abstract String quoteChar();
+    /**
+     * 标识符处理策略（引用符 + 大小写），方言只声明、不实现。
+     * <p>E11：此前 {@code quoteChar()} 与「大写化名单」分裂在连接配置类与方言层两处，
+     * 现在统一由 {@link Identifiers} 承载，供 {@code quote} / {@code lastIdentifier}
+     * 以及输入层 {@code normalizeIdentifier} 共用同一份策略。</p>
+     */
+    protected abstract Identifiers identifiers();
 
     @Override
     public String quote(String s) {
-        if (s == null || s.trim().isEmpty()) throw new IllegalArgumentException("identifier is blank");
-        String q = quoteChar();
-        return q + s.replace(q, q + q) + q;
+        return identifiers().quote(s);
     }
 
     /**
@@ -211,23 +215,16 @@ abstract class AbstractDialect implements DatabaseDialect {
     }
 
     /**
-     * 从限定名中取出最后一段标识符，跳过引号内的点号与转义引号。
+     * 从限定名中取出最后一段标识符，<b>保留其原有引用符</b>，跳过引号内的点号与转义引号。
+     *
+     * <p>保留引号是必须的：调用方（如 {@link #renameTableSql}）把这个结果直接拼进 SQL，
+     * 剥掉引号会产出标识符未引用的语句。</p>
      *
      * <p>例如 {@code "SL_TARGET"."USER_INFO"} → {@code "USER_INFO"}；
      * {@code "a.b"."c"} → {@code "c"}，而不会被表名中的点号切错。</p>
      */
     protected String lastIdentifier(String qualified) {
-        boolean quoted = false;
-        int separator = -1;
-        char quote = quoteChar().charAt(0);
-        for (int i = 0; i < qualified.length(); i++) {
-            char c = qualified.charAt(i);
-            if (c == quote) {
-                if (quoted && i + 1 < qualified.length() && qualified.charAt(i + 1) == quote) { i++; continue; }
-                quoted = !quoted;
-            } else if (c == '.' && !quoted) separator = i;
-        }
-        return separator < 0 ? qualified : qualified.substring(separator + 1);
+        return identifiers().lastRawSegment(qualified);
     }
 
     @Override

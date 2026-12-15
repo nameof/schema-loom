@@ -28,8 +28,11 @@ abstract class MySqlFamilyDialect extends AbstractDialect {
     /** 类型映射在构造期一次性完成并冻结，避免每次 {@link #mapping(LogicalType)} 重复构建。 */
     private final Map<LogicalType, DatabaseTypeMapping> mappings = freezeMappings(buildMappings());
 
+    /** MySQL 家族未加引号的标识符大小写行为依平台而定，输入层不改写大小写。 */
+    private static final Identifiers IDENTIFIERS = new Identifiers('`', '`', false);
+
     @Override
-    protected String quoteChar() { return "`"; }
+    protected Identifiers identifiers() { return IDENTIFIERS; }
 
     @Override
     public final DatabaseTypeMapping mapping(LogicalType type) { return mappings.get(type); }

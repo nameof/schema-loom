@@ -9,9 +9,12 @@ import java.util.*;
 
 final class OracleDialect extends AbstractDialect {
     private final java.util.Map<LogicalType, DatabaseTypeMapping> mappings = mappings();
+    /** Oracle 未加引号的标识符按大写存储，故输入层需要大写化。 */
+    private static final Identifiers IDENTIFIERS = new Identifiers('"', '"', true);
+
     @Override
-    protected String quoteChar() {
-        return "\"";
+    protected Identifiers identifiers() {
+        return IDENTIFIERS;
     }
 
     @Override

@@ -3,6 +3,8 @@ package io.github.nameof.schemaloom.metadata;
 import io.github.nameof.schemaloom.driver.DatabaseConnectionInfo;
 import io.github.nameof.schemaloom.driver.DatabaseType;
 
+import java.util.Objects;
+
 public final class MetadataQuery {
     private final String catalog, schema, tablePattern;
 
@@ -67,5 +69,32 @@ public final class MetadataQuery {
 
     public String getTablePattern() {
         return tablePattern;
+    }
+
+    /**
+     * 值对象语义：三个字段内容相同即视为同一个查询范围。
+     * 用于让日志能直接看到查询范围、测试可断言、以及以本对象为 key 的缓存/去重正确工作。
+     * 构造器已把 null 的 tablePattern 归一成 %，这里无需再对 null 差异做处理。
+     */
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof MetadataQuery)) return false;
+        MetadataQuery other = (MetadataQuery) o;
+        return Objects.equals(catalog, other.catalog)
+                && Objects.equals(schema, other.schema)
+                && Objects.equals(tablePattern, other.tablePattern);
+    }
+
+    /** 必须与 equals 使用同一组字段，否则作为 HashMap/HashSet 的 key 行为不一致。 */
+    @Override
+    public int hashCode() {
+        return Objects.hash(catalog, schema, tablePattern);
+    }
+
+    @Override
+    public String toString() {
+        return "MetadataQuery{catalog=" + catalog + ", schema=" + schema
+                + ", tablePattern=" + tablePattern + "}";
     }
 }

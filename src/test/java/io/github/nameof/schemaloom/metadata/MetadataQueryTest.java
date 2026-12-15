@@ -4,8 +4,12 @@ import io.github.nameof.schemaloom.driver.DatabaseConnectionInfo;
 import io.github.nameof.schemaloom.driver.DatabaseType;
 import org.junit.Test;
 
+import java.util.Arrays;
+import java.util.HashSet;
+
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 public class MetadataQueryTest {
     @Test
@@ -171,5 +175,16 @@ public class MetadataQueryTest {
         assertEquals("other", query.getCatalog());
         assertEquals("s1", query.getSchema());
         assertEquals("orders", query.getTablePattern());
+    }
+
+    @Test
+    public void behavesAsValueObject() {
+        MetadataQuery a = new MetadataQuery("db", "public", "orders");
+        MetadataQuery b = new MetadataQuery("db", "public", "orders");
+
+        assertEquals(a, b);
+        assertEquals(a.hashCode(), b.hashCode());
+        assertEquals(1, new HashSet<MetadataQuery>(Arrays.asList(a, b)).size());
+        assertTrue(a.toString().contains("orders"));
     }
 }

@@ -11,10 +11,16 @@ import java.util.*;
 
 final class SqlServerDialect extends AbstractDialect {
     private final java.util.Map<LogicalType, DatabaseTypeMapping> mappings = mappings();
+    /**
+     * 输出引用沿用双引号（与改造前一致，不改变已生成的 SQL）；
+     * 解析时同时接受 T-SQL 惯用的 {@code [ ]}，因为用户配置里常写成 {@code [db].[dbo].[t]}。
+     * SQL Server 未加引号的标识符大小写不敏感，输入层不改写大小写。
+     */
+    private static final Identifiers IDENTIFIERS = new Identifiers('"', '"', false,
+            java.util.Collections.singletonList(new char[]{'[', ']'}));
+
     @Override
-    protected String quoteChar() {
-        return "\"";
-    }
+    protected Identifiers identifiers() { return IDENTIFIERS; }
 
     /**
      * SQL Server 是三级别命名（库.模式.对象），且 T-SQL 原生支持「空模式段」写法 {@code 库..表}，
