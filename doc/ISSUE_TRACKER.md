@@ -5,7 +5,9 @@
 **更新规则**：每解决一条，把该条从「待办」移到文末「已解决归档」并标注解决日期；部分解决的留在
 「部分解决」区并写明残余问题。待办区里剩下的，一律是还没动的。
 
-**最后更新**：2026-12-14——**E6 / E15 八库全量回归验证**（未改代码）：同一工作区改动在 PG / MariaDB / DB2 / SQL Server / 达梦 / KingbaseES / GBase 8a / Oracle 上重跑集成测试 + 多库元字符探针，全部通过；确认 E6 修复在「支持元字符表名」的七个库上均有效且无新 BUG。**新增两条实测边界**：①GBase 8a 9.5.3 服务端直接拒绝 `$` / `(` / `.` 作表名（反引号包裹同样报 `GBA-02DD-0008`、`ERROR 1103`），该库不存在元字符表名场景，断言跳过；②Oracle 两账号不可混用——ETL 用例须 `SCHEMALOOM`（建表权限）、厂商类型探针须 `SL_SOURCE`（固定依赖 `SL_FLOAT_PROBE` / `USER_INFO`）。详见第五节的 2026-12-14 追加；
+**最后更新**：2026-12-14——**E14 解决归档**：独立文档 `doc/E14-MetadataQuery-与精确表名查找.md` 登记的两个子问题经调用方实查后结案：①`findTable` 把模式串当精确表名——生产调用仅 3 处（`JdbcTableTarget#findExactTable` / `JdbcViewMigrator` / `getTable` 转发）且全部传具体表名，内部已是「LIKE 查 + `equalsIgnoreCase` 二次精确过滤」，而文档建议「拒绝 `_`」反而会误伤 `user_info` 等下划线表名，故**评估后不处理**；②`MetadataQuery` 缺值对象语义——全库无 `Map/Set<MetadataQuery>` 等依赖，属「缺件非 bug」，已补 `equals/hashCode/toString`（全用 `java.util.Objects`）并加 `behavesAsValueObject` 单测，`MetadataQueryTest` 15/15 通过。详见第四、五节；
+此前 2026-12-14——**E11 解决归档**：标识符处理（引用 / 剥引号 / 切分 / 末段 / 大小写策略）从 4 处收敛为单一落点 `Identifiers`，方言只声明策略（`AbstractDialect#identifiers()` 取代 `quoteChar()`）。核心判据是**先按原文切分、再逐段剥引号**——顺序反过来会让 `"a.b"."t"` 的引号内点号保护在切分前销毁（原 `SqlServerDialect` 即此缺陷，产出 `b.t` / `b].[t]`）。Oracle 23.26 实机坐实「schema 段未大写化却被包引号 → **ORA-00942**」。同时**结案台账悬而未决的 Hutool 疑虑**：`StrUtil.split` 即使显式要求也丢空段（`db..t` → `[db, t]`），故切分必须手写，属功能必需。新增 `IdentifiersTest` / `SqlServerRenameTest` 共 11 项并做反向验证。**当日再补修两处实机仍复现的缺口**：①catalog / schema 段未随 table 段规范化，Oracle 配置小写 schema 仍报 `ORA-00942`；②`sp_rename` 源名剥掉了逐段引号，表名/schema 含点号时实机报 `No item by the name of ...`。补后 8 库实机全绿、全量单测 179 项通过。**同日 E14 拆出独立文档** `doc/E14-MetadataQuery-与精确表名查找.md`（实测证据 + 伪代码 + 待决策的 `_` 语义），已归档，见本节首条。详见第四、五节；
+此前 2026-12-14——**E6 / E15 八库全量回归验证**（未改代码）：同一工作区改动在 PG / MariaDB / DB2 / SQL Server / 达梦 / KingbaseES / GBase 8a / Oracle 上重跑集成测试 + 多库元字符探针，全部通过；确认 E6 修复在「支持元字符表名」的七个库上均有效且无新 BUG。**新增两条实测边界**：①GBase 8a 9.5.3 服务端直接拒绝 `$` / `(` / `.` 作表名（反引号包裹同样报 `GBA-02DD-0008`、`ERROR 1103`），该库不存在元字符表名场景，断言跳过；②Oracle 两账号不可混用——ETL 用例须 `SCHEMALOOM`（建表权限）、厂商类型探针须 `SL_SOURCE`（固定依赖 `SL_FLOAT_PROBE` / `USER_INFO`）。详见第五节的 2026-12-14 追加；
 此前 2026-12-13——**E15 解决归档**（E6 修复过程中顺带发现并立项）：「判表存在」的三处判据（`JdbcTableTarget#prepare`/`#exists`、`JdbcViewMigrator#migrate`）都用 `listTables` 结果「非空即存在」或取 `get(0)`，而表名模式里的 `_` 是单字符通配 → 同族表会让目标被误判已存在、`validateAppend` 拿错表的列定义校验。Oracle 23.26 实测 `pattern="user_info"` 返回 `[USER0INFO, USER_INFO, USERXINFO]`、`get(0)` 取到 `USER0INFO`。修法：把精确判存在下沉为单一落点 `DatabaseMetadataService#findTable`，`getTable` 改为复用，三处调用点全部收敛；新增 2 项回归并做反向验证。详见第四、五节；
 同日——**E6 解决归档**：表名模式转正则的两套标准收敛为「共享转义核心 + 双锚定」——`likeToRegex()` 统一把 `%`→`.*`、`_`→`.`、其余整段字面量经 Hutool `ReUtil.escape` 转义，`pushdownPattern()`（子串超集）与 `localPattern()`（全串匹配）各自加锚，删除旧 `sqlPattern()`。**实机复现并纠正台账原定性两处**：①「`_` 被当通配符是 BUG」不成立（README 已声明 LIKE 语义，两路一致），真问题是锚定方式分裂；②原建议「下推与本地共用同一个 `sqlPattern()`」经实测反证为危险修法（会让精确表名查询命中同族表，`JdbcTableTarget#prepare()` 取 `get(0)` 直接拿错表）。PG 16.15 / Oracle 23.26 复现 `$` 假阴性、括号崩溃、点号误匹配四类后果，详见第四、五节；
 此前 2026-12-13——**D5 移除**：`JdbcDriverLoader#TcclInvocationHandler` 的 TCCL 切换 + 动态代理由「同一 JVM 内多驱动并存时隔离类加载器」决定——这是项目的核心能力（`JdbcDriverLoader(root)` 按驱动根目录独立加载，见 C10 探针），缩窄到连接级或按白名单跳代理会直接削弱隔离，收益（百万行场景的反射开销）与风险不对等，经决策**不考虑解决**；参照 E7 / E9 口径撤销立项，D 组待办仅剩 D3 / D8，理由留存第七节；同日顺手逐行重算总览，修正「已解决 34→36、待办 11→9」两处历史偏差（现四列相加 52 = 六行小计之和）；
@@ -31,9 +33,9 @@
 | B 各数据库特有分支 | 0 | 1 | 12 | 3 | 16（B15 / B12 已于 2026-11-28 解决归档；B14 于 2026-11-29 实机验证为非缺陷；B16 于 2026-11-29 实测复现并修复归档，**待办清空**） |
 | C 类型系统与编解码 | 0 | 0 | 10 | 1 | 11（C10 于 2026-11-30 实机验证并修复归档；C11 于 2026-12-01 核验为伪缺口并补有损告警归档，**待办清空**） |
 | D 性能与资源 | 2 | 1 | 2 | 1 | 6（D1 部分解决；D6 核验为非缺陷归档；D9 并入 E8 / E13、D2 / D5 因项目边界决策移除，待办仅剩 D3 / D8） |
-| E 设计与耦合 | 4 | 0 | 8 | 0 | 12（E9 于 2026-12-02 移除：大规模结构重构暂不投入，R7 / D2 随撤销落点；E10 于 2026-12-02 复核后改法并归档：列布局前置校验 + 按位置对齐；E13 于 2026-12-03 解决归档：死代码 / 恒等三元 / 构造器双份类型来源 / 表名二次解析 / 正则预编译；E5 解决归档：`close(commit)` 无条件服从 + 无参 `close()` 保守默认；**E6 于 2026-12-13 实机复现并解决归档**：共享转义核心 + 下推/本地双锚定；**E15 同日解决归档**：判表存在收敛到 `findTable` 单一落点） |
+| E 设计与耦合 | 2 | 0 | 10 | 0 | 12（E9 于 2026-12-02 移除：大规模结构重构暂不投入，R7 / D2 随撤销落点；E10 于 2026-12-02 复核后改法并归档：列布局前置校验 + 按位置对齐；E13 于 2026-12-03 解决归档：死代码 / 恒等三元 / 构造器双份类型来源 / 表名二次解析 / 正则预编译；E5 解决归档：`close(commit)` 无条件服从 + 无参 `close()` 保守默认；**E6 于 2026-12-13 实机复现并解决归档**：共享转义核心 + 下推/本地双锚定；**E15 同日解决归档**：判表存在收敛到 `findTable` 单一落点；**E11 于 2026-12-14 解决归档**：标识符处理收敛到 `Identifiers`，判据「先切分再剥引号」；**E14 同日解决归档**：问题①评估后不处理、问题②补值对象语义） |
 | F 元数据与文档不一致 | 2 | 0 | 2 | 0 | 4 |
-| **合计** | **8** | **2** | **38** | **5** | **53** |
+| **合计** | **6** | **2** | **40** | **5** | **53** |
 
 > 2026-11-21 修正计数口径：原表「已解决 28」把 C5 算进去了，而归档表实际只有 27 行；
 > B 组小计把 B6 / B7 算进小计却没算进任何一列，导致「合计 46」与「15+1+28=44」对不上。
@@ -46,6 +48,13 @@
 > 同日 E6 / E15 归档后重算：待办 8 + 部分解决 2 + 已解决 38 + 已验证 5 = 合计 53，
 > 与六行小计之和（4+16+11+6+12+4 = 53）相等。E 组 4 条待办为 E1 / E8 / E11 / E14，
 > 8 条已解决为 E3 / E4 / E5 / E6 / E10 / E12 / E13 / E15。
+>
+> 2026-12-14 E11 归档后：E 组待办 3（E1 / E8 / E14）、已解决 9（增 E11），
+> 合计仍为 53（4+16+11+6+12+4），总表 待办 7 + 部分解决 2 + 已解决 39 + 已验证 5 = 53。
+> E14 已拆出独立文档 `doc/E14-MetadataQuery-与精确表名查找.md`，台账只保留摘要与指向。
+>
+> 2026-12-14 E14 归档后：E 组待办 2（E1 / E8）、已解决 10（增 E14），
+> 合计仍为 53（4+16+11+6+12+4），总表 待办 6 + 部分解决 2 + 已解决 40 + 已验证 5 = 53。
 
 **建议处理顺序**
 
@@ -53,7 +62,7 @@
    （B14 已于 2026-11-29 验证为非缺陷移出；C10 已于 2026-11-30 实机验证并修复归档）
 2. **结构性重构**：E8 → E11 / E12（E8 是 B14 / B15 的共同根因，D9 的产品名重复嗅探也已并入本条，
    不收敛就会继续按补丁堆叠；E10 已于 2026-12-02 结案，E9 于同日移除）
-3. **D / F / 小清理**（E14）可批量做
+3. **D / F / 小清理**可批量做（E14 已于 2026-12-14 归档）
 
 > A 组已于 2026-11-11 解决，2026-11-21 重构为「`close(boolean commit)` 单一决策点」模型
 > （abort 负向标记从未提交发布，直接以最终形态归档），详见第四节归档。
@@ -101,8 +110,6 @@ C1~C9 已处理完（C5 实机验证为非缺陷），C10 于 2026-11-30 实机�
 |---|---|---|---|---|
 | E1 | 全局 | `loader → provider → connection → source/target → task` 五层套娃（README 自己的「优化 TODO」第一条）。同一连接被 `SingleConnectionDataSource` 包了 2-3 次（含 D6 核验后并入的统计 reader 重复包装：`getTableStatistics`/`getSchemaStatistics` 每次调用都新建包装并重复读产品名） | 合并 provider/connection 层，DataSource 只包装一次 | 推断 |
 | E8 | `DatabaseType`（无字段）、`AbstractDialect#supportsEmptySchemaSegment`(45, `protected`)、`DatabaseMetadataService`(179-184 / 211-215 / 220-225 / 340-345 / 379-382)、`MetadataQuery`(25-42) | 方言能力知识**三处分裂**：①枚举只有名字，没有「是否三级命名 / 是否接受空模式段 / 名字别名」等字段；②`supportsEmptySchemaSegment` 是 `protected`，metadata 包调不到，只能在本地用产品名字符串重新判断；③同一「达梦」在不同处写成 `"dm dbms"` 与 `"dm"` 两种形态，各自靠 `contains` 撞运气。后果：每新增一个库种，能力判断要在 4~6 处同步改，漏一处就是「某库偶发查不到表」。根因是 `DatabaseMetadataService` 只收 `ConnectionProvider`，拿不到 `DatabaseType` | 给 `DatabaseType` 加能力字段（或由 `DialectRegistry` 暴露 `DialectCapabilities`），`DatabaseMetadataService` 改为接收方言 / 类型，不再自己嗅探产品名。B14 / B15 是它的下游；2026-11-24 起原 D9 的产品名重复嗅探（一次 `listTables` 取 3 次 + `enrichGeneratedColumns` 每表 1 次）也并入本条，随本条修复自然消解 | 实证 |
-| E11 | `DatabaseConnectionInfo#normalizeIdentifier/uppercasesIdentifiers`(64-81)、`SqlServerDialect#unquoteQualifiedName/segments/lastSegment`(54-91) | 标识符处理散落在 3~4 处且互不知情：①连接配置类承担了「DB2 / 达梦 / Oracle 大写」的方言知识，引号字符硬编码 `"`（B15 已把 Oracle 补入大写化名单）；②只规范化 table 段，catalog / schema 段原样透传；③`SqlServerDialect` 自己一套「先剥引号再切分」，`"a.b"."t"` 被切成 `a.b.t` 三段再取 `b.t` —— 引号内点号的保护正好在切分前被销毁；④B13 已把 `lastIdentifier` 下沉到 `AbstractDialect`，SqlServer 仍在用自带的 `lastSegment`。D6「该用 Hutool」的指控需先确认 Hutool `split` 能否保留空段（能则一并替换） | 抽一个 Identifier 工具（quote / unquote / split 保空段 / lastSegment / 大小写策略），方言只声明 `quoteChar` 与大小写策略；`normalizeIdentifier` 下沉到方言层 | 实证（Hutool 替换可行性待确认） |
-| E14 | `MetadataQuery`（无 `equals/hashCode/toString`）、`DatabaseMetadataService#getTable(provider, MetadataQuery)`(93-97) | `getTable` 把 `query.getTablePattern()` 当**精确表名**用（`equalsIgnoreCase` 比较），而 `listTables` 把同一个参数当 **LIKE 模式**；传 `S%` 给 `getTable` 会得到「table not found」而不是「参数非法」。`MetadataQuery` 又缺 `equals/hashCode/toString`，作值对象在日志和测试断言里只能看到对象地址 | `getTable` 显式拒绝含 `%` / `_` 的模式，或改收 `QualifiedTableName`；补 `equals/hashCode/toString` | 实证 |
 
 ### F 组：元数据与文档不一致
 
@@ -164,6 +171,8 @@ C1~C9 已处理完（C5 实机验证为非缺陷），C10 于 2026-11-30 实机�
 | E13 | 小清理集合：①`DatabaseMetadataService#join` 全项目零调用（死代码）；②`loadCatalogWithCompatibility` 里「恒等三元」`db2 ? : kingbase ? postgresql : postgresql`；③`JdbcTableTarget(provider, info, table, type)` 里 `info` 已含 `type`，同一信息两份来源；④`openValidated` 里 `info.table(table)` 只为校验、返回值被丢弃，紧接着构造器又解析一次；⑤`LogicalTypeCatalog#excelTime` / `#excelDate` 用 `String.matches(...)`，每次取值重新编译同一个正则 | ①删 `join`（全项目 grep 确认零调用）；②**核验时已不存在**——B12 加 SQL Server 旁路时改成 `if (db2) / else if (sqlserver) / else postgresql` 三分支，全项目无残留恒等三元，只修台账；③④合并重构 `JdbcTableTarget` 构造器：公共 4 参构造器成为**唯一生产装配点**，表名在体内解析一次、方言只取 `info.getDatabaseType()`，且非法表名仍在建连接之前抛出（`JdbcConstructionContractTest` 契约不变），删除 `openValidated`；包内构造器去掉 `type` 参数、降为测试注入路径（方言同样取自 info）。原先测试用 `null` info 换取「不下推命名空间」的写法随之失效，3 处契约测试改传真实 `DatabaseConnectionInfo`（新增 `h2Config(database)`，H2 已由 URL 锁库，仅取 MYSQL 方言）；⑤正则提为 `static final Pattern EXCEL_SERIAL` | 2026-12-03（全量单测通过；`JdbcTableTargetContractTest` 12 项、`JdbcConstructionContractTest` 4 项） |
 | E6 | `DatabaseMetadataService#listTables`(72) 与 `#sqlPattern`(251-260) 两套表名模式转正则 | 本地过滤用 `replace("%",".*").replace("_",".")` 直接拼正则、**不做转义**，下推路径却做了 quote → 两套标准。**2026-12-13 实机复现（PostgreSQL 16.15 / Oracle 23.26，全部为数据库合法表名）**，四类后果：①`sl$test`（`$` 是正则串尾锚点）→ **永远匹配不到**，`listTables` 静默返回 0 张、`getTable` 抛 `table not found`，**假阴性最难排查**；②`sl(1` / `t[1` → 括号未闭合，直接 `PatternSyntaxException`（崩溃）；③`t*` / `t+` → 量词作用于前一字符，假阴性或异常；④`a.b` → `.` 变「任意单字符」，**误命中 `axb`**（假阳性）。**台账原定性两处纠正**：其一「`_` 被当通配符是 BUG」**不成立**——README 已声明 `%` 任意长度、`_` 单个字符，两路都如此，属文档语义；真正的问题是**锚定方式分裂**（下推子串 vs 本地全串）。其二原建议「让下推与本地共用同一个 `sqlPattern()`」**是危险修法**，实测反证：PG 上并存 `user_info`/`sl_user_info`/`user_info_old`/`userXinfo` 时，改子串语义会让 `getTable("user_info")` 候选集变成 5 张，而 `JdbcTableTarget#prepare()` 取 `tables.get(0)` → 直接拿错表 | 抽**共享转义核心** `likeToRegex()`（`%`→`.*`、`_`→`.`、其余整段字面量经 Hutool `ReUtil.escape` 转义，避免逐字符 quote 产出 `user\Q.\E` 这类难读正则），再按用途各自加锚：`pushdownPattern()` 首尾 `.*` 保持**子串超集**（下推漏表下游无法找回）、`localPattern()` 保持**全串匹配**（与 LIKE 严格一致，且精确表名不放宽）。第 72 行改调 `localPattern()`、第 129 行改调 `pushdownPattern()`，删除旧 `sqlPattern()` 防止长出第三套。新增回归 `matchesTableNamesWithRegexMetacharactersLiterally`（`$` / 未闭合括号 / 点号误匹配 / `getTable` 命中）与 `keepsLikeWildcardsAndFullStringAnchoring`（`_`/`%` 语义 + 全串锚定），**反向验证**：把 `localPattern` 临时回退成旧实现，前者立即报 `expected:<[sl$test]> but was:<[]>`，确认用例抓得住缺陷 | 2026-12-13（PG 16.15 / Oracle 23.26 / DB2 12.1.5 / MariaDB 11.4 实机验证；全量单测 162 项通过、新增 3 项） |
 | E15 | `JdbcTableTarget#prepare`(101-102)、`#exists`(150-152)、`JdbcViewMigrator#migrate`(69) | **「判表存在」的判据三处都错**：都用 `listTables(...)` 的结果「非空即存在」或直接取 `get(0)`，而表名模式里的 `_` 是单字符通配（README 声明的 LIKE 语义）→ 查 `user_info` 会连带命中 `userXinfo` / `user0info` 等同族表，且 `listTables` 返回顺序由驱动与 SchemaCrawler 决定。**Oracle 23.26 实测**：`pattern="user_info"` 返回 `[USER0INFO, USER_INFO, USERXINFO]`，`prepare()` 取 `get(0)` 得到 `USER0INFO` → ①`validateAppend` 拿**错表**的列定义做兼容性校验；②「目标已存在」被误判，跳过建表。`JdbcViewMigrator` 同病：同族表存在时误报 `target object already exists`。与 E6 同源但**落点不同**（E6 是模式转正则的转义，本条是「用模式查询的结果去判精确存在」） | 把「精确判存在」下沉为**单一落点** `DatabaseMetadataService#findTable(provider, query)`（按 `equalsIgnoreCase` 精确比对表名，不存在返回 `null`），`getTable(...)` 改为复用 `findTable` 再抛异常；`JdbcTableTarget#findExactTable`、`#exists`、`JdbcViewMigrator` 三处全部改为调用它，不再各自用非空/首元素判断。新增回归 `ignoresSiblingTablesWhenDecidingTargetExists`（同族表存在但目标不存在 → 必须建表，修复前会拿错表抛异常）与 `stillDetectsExistingTargetAmongSiblings`（目标确实存在时仍要正确判定，防止修成「永远认为不存在」而重复建表），**反向验证**：把 `findExactTable` 临时回退成 `get(0)`，前者立即报错 | 2026-12-13（Oracle 23.26 实机复现 + 修复验证；PG 16.15 / DB2 12.1.5 回归；全量单测 164 项通过、新增 2 项） |
+| E11 | `DatabaseConnectionInfo#normalizeIdentifier/uppercasesIdentifiers`、`SqlServerDialect#unquoteQualifiedName/segments/lastSegment`、`AbstractDialect#lastIdentifier` | 标识符处理散落在 4 处且互不知情：①连接配置类承担「DB2 / 达梦 / Oracle 大写」的方言知识，引号字符硬编码 `"`；②只规范化 table 段，catalog / schema 段原样透传；③`SqlServerDialect` 自备「先剥引号再切分」，**引号内点号的保护在切分前就被销毁** —— `"a.b"."t"` → `a.b.t` → 切成 `[a, b, t]` → 取后两段得 `b.t`（把「名为 a.b 的 schema 下的表 t」错认成「a 库 b schema 下的 t」）；方括号形态 `[a.b].[t]` 更糟，产出 `b].[t]`；④`lastIdentifier` 已下沉到 `AbstractDialect`，SqlServer 仍在用自带的 `lastSegment`。**2026-12-14 实机复现（Oracle 23.26）**：schema 段未大写化却被 `quote()` 包上双引号，`SELECT COUNT(*) FROM "sl_source"."USER_INFO"` 报 **ORA-00942**，而 `"SL_SOURCE"."USER_INFO"` 正常返回 2 行——比台账原描述的「原样透传」更严重，是**直接查不到表** | 抽 `Identifiers` 承载 quote / unquote / split / lastSegment / normalize + 大小写策略，方言只声明策略：`AbstractDialect#identifiers()` 取代 `quoteChar()`；`Identifiers#split` **先按原文切分、再逐段剥引号**（顺序是修复关键），且**保留空段**；同时提供 `lastSegment`（剥引号，供比较/绑定）与 `lastRawSegment`（保留引号，供拼接 SQL）两个出口——后者不可省，否则 `renameTableSql` 会产出 `RENAME TO new` 这种未引用标识符。删除 `SqlServerDialect` 的 `unquoteQualifiedName`/`segments`/`lastSegment`。SQL Server 输出仍用双引号（不改既有 SQL 形态），但解析额外接受 `[ ]`。**同日补修两处（15:50）**：①catalog / schema 段改用与 table 段同一套规范化（`DatabaseConnectionInfo#normalizeSegment`），引号（含 `[ ]`）包裹仍精确保留大小写；②`SqlServerDialect#normalizeRenameSource` 改用 `splitRaw` **保留逐段引号**，`normalizeRenameTarget` 仍取剥引号末段——实测新名若写成 `N'[E11.DOT_NEW]'`，方括号会被当作名字本身、库里出现名为 `[E11.DOT_NEW]` 的对象。**Hutool 疑虑结案**：`StrUtil.split("db..t", '.', true, true)` 实测返回 `[db, t]`、`"db.."` 返回 `[db]`——**即使显式要求保留空段也会丢弃**，故 `split` 必须手写，属功能必需而非「不用 Hutool 的违规」 | 2026-12-14（Oracle 23.26 实机复现 + 修复验证；SQL Server 2022 / DB2 12.1.5 / 达梦 DM8 / PostgreSQL 16.15 / MariaDB 11.4 / KingbaseES 回归全绿；全量单测 179 项通过、新增 15 项） |
+| E14 | `MetadataQuery`（无 `equals/hashCode/toString`）、`DatabaseMetadataService#findTable` | 详见独立文档 `doc/E14-MetadataQuery-与精确表名查找.md`。两个子问题经调用方实查后分别处置：①`findTable` 把 `tablePattern` 当精确表名——**评估后不处理**：生产调用仅 3 处且全部传具体表名，内部已是「LIKE 查 + `equalsIgnoreCase` 二次精确过滤」，而文档建议的「拒绝 `_`」反而会误伤 `user_info` 等下划线表名；②`MetadataQuery` 缺值对象语义——**已修复**：全库确认无 `Map/Set<MetadataQuery>` 等依赖，属「缺件非 bug」，补 `equals/hashCode/toString`（全用 `java.util.Objects`，Hutool 5.8.44 的 `ObjectUtil` 无多字段 hashCode 组合工具），新增 `behavesAsValueObject` 单测，`MetadataQueryTest` 15/15 通过 | 2026-12-14（问题①静态审计评估后不处理；问题②单测验证） |
 
 **A 组改动的接口影响（2026-11-21 重构为最终形态）**：`Target` 新增 `default void close(boolean commit)`（默认转发给 `close()`，现有外部实现零改动；`close()` 保持抽象）。提交决策在 `EtlTask` 单点完成：`commit = (状态为 SUCCESS/PARTIAL)`，即「读完整且未崩溃」才以 `close(true)` 提交，`FAILED`/`CANCELLED` 以 `close(false)` 只清理。带两阶段语义的目标（JDBC REPLACE 临时表、CSV/XLSX `.part`）据此决定换表/覆盖或保留原数据；实现内部保留 `writeFailed` 安全闩（自身发生过异常时禁止提交，防止吞异常的调用方误提交部分数据）。不经 `EtlTask` 直接 `prepare → write → close` 的调用方行为与最初一致（`close()` 等价 `close(true)` 即提交）。
 **2026-11-25 修订（E5）**：安全闩的否决权从 `close(boolean)` 移除——显式传入的 commit 被无条件服从，不再被内部状态静默否决（吞异常的上层以 PARTIAL 显式提交属合法决策，见归档）；无参 `close()` 作为 AutoCloseable 隐式入口改为保守默认 `close(!writeFailed)`（发生过异常视为不提交），不再是「等价 `close(true)`」，try-with-resources 异常收尾路径因此保留原数据。
@@ -594,6 +603,79 @@ C=`SELECT * FROM (<sql>) SL_D1_WRAP WHERE 1=0`、D=`setMaxRows(1)` + 执行原 S
 **Oracle 两账号分工（跑测试前必须区分）**：`OracleEtlIntegrationTest` 需要建表权限，只能用 `SCHEMALOOM`（用 `SL_SOURCE` 会报权限错误而失败）；`OracleVendorTypeProbeIntegrationTest` 反过来固定依赖 `SL_SOURCE.SL_FLOAT_PROBE` 与 `SL_SOURCE.USER_INFO`，必须用 `SL_SOURCE`。
 
 **环境事故与恢复**：`SL_SOURCE.USER_INFO`（C9 探针依赖，`CREATED_AT DATE`，数据 `2026-01-05` / `2026-02-11`）在前期清理中丢失，导致 `previewsOracleDateColumn` 报 `table not found: USER_INFO`；已按 `(ID NUMBER, NAME VARCHAR2(64), PHONE VARCHAR2(32), EMAIL VARCHAR2(128), CREATED_AT DATE)` 重建并回填 2 行后转绿。可见「探针必红」不一定是代码回归，先核对预置数据。
+
+---
+
+### 2026-12-14 追加（E11 标识符处理，7 库）
+
+容器：`schema-loom-oracle-it`（1521/FREEPDB1）、`schema-loom-sqlserver-it`（11433/master）、`schema-loom-db2-it`（15000/BLUDB）、`schema-loom-dm-it`（15236/SYSDBA）、`schema-loom-postgres-it`（15432/sl_target）、`schema-loom-mariadb-it`（13306/schemaloom_it）、`schema-loom-kingbase-it`（14321）。
+
+**① Oracle 实机坐实「schema 段未规范化」的后果**（原台账只写「原样透传」，实测是查不到表）：
+
+```
+配置 schema=sl_source（小写未加引号）
+  info.table("user_info") -> schema=sl_source  table=USER_INFO   ← 只有 table 段被大写化
+  dialect.quote(...)      -> "sl_source"."USER_INFO"
+
+FAIL  SELECT COUNT(*) FROM "sl_source"."USER_INFO"   → ORA-00942（表或视图不存在）
+OK    SELECT COUNT(*) FROM "SL_SOURCE"."USER_INFO"   → 2 行
+```
+
+**② 引号内点号在切分前被销毁**（`SqlServerDialect` 原实现，对照 `AbstractDialect#lastIdentifier` 的正确结果）：
+
+| 输入 | 旧 `unquoteQualifiedName` | 旧 `segments` | 旧输出 | 新输出 |
+|---|---|---|---|---|
+| `"a.b"."t"` | `a.b.t` | `[a, b, t]` | `b.t` ✗ | `a.b.t` ✓ |
+| `[a.b].[t]` | `[a.b].[t]`（未处理方括号） | `[[a, b], [t]]` | `b].[t]` ✗ | `a.b.t` ✓ |
+| `"dbo"."old"` | `dbo.old` | 2 段 | `dbo.old` ✓ | `dbo.old` ✓ |
+
+**③ Hutool 替代性结案**（台账「Hutool 替换可行性待确认」的答案）：
+
+```
+StrUtil.split("db..t", '.', true, true)  -> [db, t]    ← 丢空段
+StrUtil.split("db..",   '.', true, true)  -> [db]      ← 丢空段
+StrUtil.split("..",     '.', true, true)  -> []        ← 全丢
+```
+
+即使显式传 `isIgnoreEmpty=false` 也保留不了空段，而 `库..表` 的空段是有语义的（SQL Server 用它表达「该库的默认模式」）。**结论：切分必须手写，不属「不用 Hutool」的违规。**
+
+**④ 回归**：全量单测 **175 项通过**（新增 `IdentifiersTest` 7 项、`SqlServerRenameTest` 4 项）；实机 `SqlServerEtlIntegrationTest` 2/2、`OracleVendorTypeProbeIntegrationTest` + `PostgreSqlIntegrationTest` 10 项（2 跳过）、`Db2IntegrationTest` + `DmIntegrationTest` + `MariaDbIntegrationTest` 3/3、`KingbaseIntegrationTest` 1/1 全部通过。
+
+**⑤ 反向验证**：把 `SqlServerDialect#normalizeRenameSource` 临时回退成「先剥引号再切分」，`SqlServerRenameTest` 立即报 `expected:<EXEC sp_rename N'a.b.t'> but was:<EXEC sp_rename N'b.t'>` 与 `...but was:<EXEC sp_rename N'b].[t]'>`，确认用例抓得住缺陷。
+
+---
+
+### 2026-12-14 追加（E11 补齐：schema 段规范化 + sp_rename 保留逐段引号）
+
+上一轮 E11 归档时，集成测试与字符串级用例都通过，但两条边界在真实库上仍可复现。本轮先复现、再补修、最后 8 库整体复验。
+
+**① Oracle：schema 段未规范化 → 小写配置查不到表**
+
+```
+配置 schema=sl_source（小写未加引号）
+  修复前：table("e11_case_info") -> "sl_source"."E11_CASE_INFO"   → ORA-00942
+  修复后：table("e11_case_info") -> "SL_SOURCE"."E11_CASE_INFO"   → 查询成功
+```
+
+根因是只有 table 段被大写化；catalog / schema 原样透传后又被 `quote()` 包上双引号，Oracle 下变成大小写敏感。补修把三段收敛到 `normalizeSegment`（引号 / 方括号包裹仍原样保留）。
+
+**② SQL Server：`sp_rename` 源名丢了逐段引号 → 点号标识符改不了名**
+
+| 输入 | 修复前生成的 SQL | 实机结果 | 修复后生成的 SQL | 实机结果 |
+|---|---|---|---|---|
+| `"a.b"."E11_OLD"`（schema 含点号） | `EXEC sp_rename N'a.b.E11_OLD', N'E11_NEW'` | `No item by the name of 'a.b.E11_OLD'` | `EXEC sp_rename N'"a.b"."E11_OLD"', N'E11_NEW'` | 成功 |
+| `[a.b].[E11_NEW]`（方括号输入） | `EXEC sp_rename N'a.b.E11_NEW', N'E11_OLD'` | 同上失败 | `EXEC sp_rename N'[a.b].[E11_NEW]', N'E11_OLD'` | 成功 |
+| `"dbo"."E11.DOT_RN"`（表名含点号） | `EXEC sp_rename N'dbo.E11.DOT_RN', N'E11.DOT_NEW'` | 同上失败 | `EXEC sp_rename N'"dbo"."E11.DOT_RN"', N'E11.DOT_NEW'` | 成功 |
+
+对照组：`EXEC sp_rename N'[dbo].[E11.DOT_RN]', N'E11.DOT_NEW'` 手工执行成功，证明是生成侧丢引号而非服务端不支持。另实测 **新名必须裸写**：`N'[E11.DOT_NEW]'` 会让库里出现名为 `[E11.DOT_NEW]` 的对象（`sys.tables` 可见），故 target 仍走 `lastSegment` 剥引号。
+
+**③ 复验范围（全部通过）**
+
+- 全量单测 **179 项**（新增 4 项：`IdentifiersTest#normalizesCatalogAndSchemaLikeTableName`、`SqlServerRenameTest` 补点号表名 / 裸名两段 / 空模式段三条）。
+- 集成测试：PG 2/2、MariaDB 1/1、DB2 1/1 + 下推 2/2、Oracle ETL 3/3 + 厂商探针 8（6 通过 / 2 跳过）、SQL Server ETL 2/2 + B12 3/3、达梦 1/1、Kingbase 1/1 + B14 2/2、GBase 1/1、视图大小写探针 3/3。
+- E11 多库探针 8/8 PASS：未加引号建 `e11_user_info` 后经 `info.table(...)` + `quote()` 查询，8 库全部命中；表名含点号（`"E11.DOT"`）可建可查；SQL Server 三种 RENAME 形态均可执行。
+
+**④ 文档纠偏**：`DatabaseConnectionInfo` 注释里引用了不存在的 `Identifiers#uppercasesUnquoted`、并把一致性断言所在类写成 `DialectTest`（实际是 `IdentifiersTest#dialectCasePolicyMatchesConnectionInfo`）；`AbstractDialect#lastIdentifier` 上方残留了一段旧 Javadoc。三处均已修正。
 
 ---
 

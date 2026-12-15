@@ -56,34 +56,29 @@ final class SqlServerDialect extends AbstractDialect {
     /**
      * sp_rename 的对象名最多接受「模式.对象」或「对象」，不接受带库的三段名，
      * 因此三段时丢掉库段；空模式段（{@code 库..表}）时只保留表名。
+     *
+     * <p><b>必须保留逐段原有的引用符</b>（故用 {@code splitRaw} 而非 {@code split}）：
+     * sp_rename 把裸点号当分段，表名或 schema 名自身含点号时，
+     * {@code dbo.E11.DOT_RN} 会被理解成「库 dbo / 模式 E11 / 表 DOT_RN」，
+     * 实机报 {@code No item by the name of 'dbo.E11.DOT_RN'}。
+     * 对照实测：{@code EXEC sp_rename N'[dbo].[E11.DOT_RN]', N'E11.DOT_NEW'} 成功，
+     * {@code "dbo"."E11.DOT_RN"} 同样可执行。</p>
      */
     private String normalizeRenameSource(String table) {
-        List<String> segments = segments(unquoteQualifiedName(table));
+        // 先按原文切分（引号内点号受保护、每段保留原引用符），必要时只丢库段。
+        // 反过来的「先剥引号再切分」会把 "a.b"."t" 错切成 a/b/t 三段、得到 b.t（E11 原始缺陷）。
+        List<String> segments = identifiers().splitRaw(table);
         if (segments.size() >= 3) segments = segments.subList(1, segments.size());
         return joinSkippingBlank(segments);
     }
 
+    /**
+     * sp_rename 的第二个参数是「新对象名本身」，只能是裸名（不能带 schema 前缀）。
+     * 实测若写成 {@code N'[E11.DOT_NEW]'}，方括号会被当作名字的一部分，库里出现名为
+     * {@code [E11.DOT_NEW]} 的对象；故这里必须剥引号取末段。
+     */
     private String normalizeRenameTarget(String table) {
-        return lastSegment(unquoteQualifiedName(table));
-    }
-
-    private String unquoteQualifiedName(String value) {
-        return StrUtil.replace(StrUtil.replace(value, "\".\"", "."), "\"", "");
-    }
-
-    /** 按点号切分段并保留空段：{@code 库..表} 的空模式段本身就是有意义的语义。 */
-    private List<String> segments(String value) {
-        List<String> result = new ArrayList<String>();
-        if (value == null) return result;
-        int start = 0;
-        for (int i = 0; i < value.length(); i++) {
-            if (value.charAt(i) == '.') {
-                result.add(value.substring(start, i).trim());
-                start = i + 1;
-            }
-        }
-        result.add(value.substring(start).trim());
-        return result;
+        return identifiers().lastSegment(table);
     }
 
     private String joinSkippingBlank(List<String> segments) {
@@ -103,10 +98,10 @@ final class SqlServerDialect extends AbstractDialect {
     @Override
     public List<String> commentSql(String table, TableInfo source) {
         List<String> sql = new ArrayList<String>();
-        String target = unquoteQualifiedName(table);
-        String tableName = lastSegment(target);
+        // 直接对原文解析：identifiers().split 会在切分时保护引号内的点号，无需先剥引号
+        String tableName = identifiers().lastSegment(table);
         if (StrUtil.isBlank(tableName)) tableName = source.getName().getTable();
-        String schema = resolveSchema(target, source.getName());
+        String schema = resolveSchema(table, source.getName());
         if (source.getRemarks() != null)
             sql.add("EXEC sys.sp_addextendedproperty @name=N'MS_Description', @value=N'" + literal(source.getRemarks())
                     + "', @level0type=N'SCHEMA', @level0name=N'" + literal(schema)
@@ -124,18 +119,11 @@ final class SqlServerDialect extends AbstractDialect {
      * 最后回退 SQL Server 默认架构 dbo —— {@code sp_addextendedproperty} 不接受空架构名。
      */
     private String resolveSchema(String target, QualifiedTableName source) {
-        List<String> segments = segments(target);
+        List<String> segments = identifiers().split(target);
         if (segments.size() >= 3 && StrUtil.isNotBlank(segments.get(1))) return segments.get(1);
         if (segments.size() == 2 && StrUtil.isNotBlank(segments.get(0))) return segments.get(0);
         String sourceSchema = source == null ? null : source.getSchema();
         return StrUtil.blankToDefault(sourceSchema, "dbo");
-    }
-
-    private String lastSegment(String target) {
-        List<String> segments = segments(target);
-        for (int i = segments.size() - 1; i >= 0; i--)
-            if (StrUtil.isNotBlank(segments.get(i))) return segments.get(i);
-        return null;
     }
 
     private String literal(String value) {

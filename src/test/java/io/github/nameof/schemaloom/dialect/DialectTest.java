@@ -71,7 +71,7 @@ public class DialectTest {
                 registry.get(DatabaseType.ORACLE).renameTableSql("\"old\"", "\"new\""));
         assertEquals("RENAME TABLE \"old\" TO \"new\"",
                 registry.get(DatabaseType.DB2).renameTableSql("\"old\"", "\"new\""));
-        assertEquals("EXEC sp_rename N'old', N'new'",
+        assertEquals("EXEC sp_rename N'\"old\"', N'new'",
                 registry.get(DatabaseType.SQL_SERVER).renameTableSql("\"old\"", "\"new\""));
     }
 
@@ -211,7 +211,7 @@ public class DialectTest {
     public void renamesAndCommentsCatalogOnlySqlServerTables() {
         DialectRegistry registry = new DialectRegistry();
         // 库..表 形态下 sp_rename 的对象名只能留表名：sp_rename 不接受带库的三段名
-        assertEquals("EXEC sp_rename N'user_info', N'user_info_bak'",
+        assertEquals("EXEC sp_rename N'\"user_info\"', N'user_info_bak'",
                 registry.get(DatabaseType.SQL_SERVER).renameTableSql("\"sl_source\"..\"user_info\"", "\"sl_target\"..\"user_info_bak\""));
         TableInfo source = new TableInfo(new QualifiedTableName(null, null, "user_info"), false, "TABLE",
                 Collections.singletonList(new ColumnInfo("id", "INT", "主键", LogicalType.INT32,
@@ -240,7 +240,7 @@ public class DialectTest {
                 registry.get(DatabaseType.ORACLE).renameTableSql("\"OLD\"", "\"NEW\""));
         assertEquals("ALTER TABLE \"SL_TARGET\".\"old\" RENAME TO \"new\"",
                 registry.get(DatabaseType.DM).renameTableSql("\"SL_TARGET\".\"old\"", "\"SL_TARGET\".\"new\""));
-        assertEquals("EXEC sp_rename N'dbo.old', N'new'",
+        assertEquals("EXEC sp_rename N'\"dbo\".\"old\"', N'new'",
                 registry.get(DatabaseType.SQL_SERVER).renameTableSql("\"dbo\".\"old\"", "\"dbo\".\"new\""));
         assertEquals("ALTER TABLE \"public\".\"old\" RENAME TO \"new\"",
                 registry.get(DatabaseType.KINGBASE).renameTableSql("\"public\".\"old\"", "\"public\".\"new\""));

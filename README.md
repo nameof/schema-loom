@@ -897,6 +897,15 @@ Java 17 升级说明见 [`MIGRATING_TO_JAVA_17.md`](doc/MIGRATING_TO_JAVA_17.md)
 | KingbaseES（人大金仓） | 数据库名 | `public`（与 PostgreSQL 一致） | `kingbase.public.ORDERS` |
 | GBase 8a | 数据库名 | 通常为空 | `gbase.orders` |
 
+### 标识符引用与大小写
+
+各方言只声明「引用符 + 大小写策略」，具体处理（引用、剥引号、按点号切分、取末段、输入层规范化）统一由 `Identifiers` 完成，无需在调用侧区分数据库。
+
+- **引用符**：MySQL / MariaDB / GBase 8a 用反引号；其余用双引号。SQL Server 生成 SQL 时仍用双引号，但**解析**时同时接受 T-SQL 惯用的 `[db].[dbo].[t]`。
+- **大小写**：DB2 / 达梦 / Oracle 未加引号的标识符按大写存储，由 `DatabaseConnectionInfo` 对 **catalog、schema、table 三段统一大写化**（不只表名，否则形如 `"sl_source"."USER_INFO"` 的 SQL 在 Oracle 上会因大小写敏感报 `ORA-00942`）；PostgreSQL / KingbaseES / MySQL 系 / SQL Server 不改写。**需要精确保留大小写时用双引号（或 SQL Server 的方括号）包裹**（如 `info.table("\"mytable\"")`），此时跳过规范化。
+- **限定名切分**：按点号切分时**引号内的点号不切**，且保留空段——`"a.b"."t"` 解析为 schema `a.b` + 表 `t`（不是三段），`db..t` 保留空模式段语义。
+- **SQL Server 改名**：`sp_rename` 的源对象名保留逐段引号（`EXEC sp_rename N'"dbo"."E11.DOT_RN"', N'E11.DOT_NEW'`），否则裸点号会被当成「库.模式.表」而找不到对象；新名字必须是裸名，加方括号会被当成名字的一部分。
+
 
 ## 核心功能&BUG TODO
 - CSV 配置：自定义quote、escape
